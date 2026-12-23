@@ -1,38 +1,40 @@
 extends CanvasLayer
-## Minimal survival-horror HUD, simplified Pause Menu, and categorized Settings.
-## Technical diagnostics (tick rate, RTT, server ID, entity counts) live inside
-## Pause -> Settings -> Gameplay rather than cluttering normal gameplay.
+## Ground-up red & black minimal survival-horror HUD and 4-item Pause Menu.
+## Uses explicit anchor_* + offset_* everywhere so elements stay cleanly pinned
+## on any resolution, and forces MOUSE_FILTER_IGNORE on all HUD overlays so
+## mouse look is never blocked when zombies are nearby.
 
 enum PauseView { ROOT, SETTINGS, CONTROLS }
 enum SettingsCategory { AUDIO, DISPLAY, CONTROLS, GAMEPLAY }
 
 const AUDIO_BUSES: Array[String] = ["Master", "HorrorAmbience", "Heartbeat", "Weapons", "DiegeticSFX", "Comms"]
 
-const COL_TEXT := Color(0.88, 0.87, 0.84, 1.0)
-const COL_MUTED := Color(0.58, 0.59, 0.61, 1.0)
-const COL_DIM := Color(0.42, 0.43, 0.46, 1.0)
-const COL_DANGER := Color(0.82, 0.19, 0.17, 1.0)
-const COL_HEADSHOT := Color(0.89, 0.78, 0.52, 1.0)
-const COL_PANEL := Color(0.036, 0.038, 0.044, 0.94)
-const COL_SURFACE := Color(0.075, 0.078, 0.088, 0.96)
-const COL_BORDER := Color(0.20, 0.21, 0.24, 0.88)
+const COL_TEXT := Color(0.93, 0.91, 0.88, 1.0)
+const COL_MUTED := Color(0.62, 0.58, 0.57, 1.0)
+const COL_DIM := Color(0.45, 0.41, 0.41, 1.0)
+const COL_RED := Color(0.84, 0.14, 0.16, 1.0)
+const COL_RED_BRIGHT := Color(0.98, 0.22, 0.24, 1.0)
+const COL_HEADSHOT := Color(0.94, 0.82, 0.52, 1.0)
+const COL_PANEL := Color(0.032, 0.022, 0.025, 0.96)
+const COL_SURFACE := Color(0.075, 0.040, 0.045, 0.98)
+const COL_BORDER := Color(0.36, 0.12, 0.13, 0.92)
 
-# HUD nodes
-var _hp_label: Label
-var _hp_bar_fill: ColorRect
+var _crt_overlay: ColorRect
+var _crt_mat: ShaderMaterial
+var _vig_rect: ColorRect
+var _vignette_mat: ShaderMaterial
+var _crosshair_arms: Array[ColorRect] = []
+var _crosshair_dot: ColorRect
 var _wave_label: Label
 var _players_label: Label
 var _alert_label: Label
+var _hp_label: Label
+var _hp_bar_fill: ColorRect
 var _weapon_label: Label
 var _weapon_slot_label: Label
 var _downed_label: Label
-var _crosshair_arms: Array[ColorRect] = []
-var _crosshair_dot: ColorRect
-var _vignette_mat: ShaderMaterial
-var _crt_overlay: ColorRect
-var _crt_mat: ShaderMaterial
 
-# Pause menu nodes
+# Pause nodes
 var _pause_backdrop: ColorRect
 var _pause_panel: PanelContainer
 var _pause_root_box: VBoxContainer
@@ -50,7 +52,6 @@ var _drift_val_label: Label
 var _blend_val_label: Label
 var _settings_status_label: Label
 
-# Reactive state
 var _hit_flash: float = 0.0
 var _hit_headshot: bool = false
 var _damage_pulse: float = 0.0
@@ -85,186 +86,268 @@ func _ready() -> void:
 	if arena_root != null and player != null:
 		WorldSyncManager.register_world(arena_root, player)
 
+func is_pause_open() -> bool:
+	return _pause_open
+
 func _build_hud() -> void:
-	# Optional film-grain & CRT overlay (matches Main Menu Display setting)
+	# Full-screen CRT overlay (mouse-safe)
 	_crt_overlay = ColorRect.new()
 	_crt_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_crt_overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_crt_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_crt_mat = ShaderMaterial.new()
 	_crt_mat.shader = load("res://shaders/horror_crt.gdshader")
 	_crt_overlay.material = _crt_mat
 	_crt_overlay.visible = AppConfig.enable_crt_overlay
 	add_child(_crt_overlay)
 
-	# Contextual damage / proximity / interference vignette
-	var vig := ColorRect.new()
-	vig.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	vig.set_anchors_preset(Control.PRESET_FULL_RECT)
+	# Full-screen reactive damage/proximity vignette (mouse-safe)
+	_vig_rect = ColorRect.new()
+	_vig_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_vig_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_vignette_mat = ShaderMaterial.new()
 	_vignette_mat.shader = load("res://shaders/damage_vignette.gdshader")
-	vig.material = _vignette_mat
-	add_child(vig)
+	_vig_rect.material = _vignette_mat
+	add_child(_vig_rect)
 
-	# Small, unobtrusive hairline crosshair with brief directional hit tick
-	var ch_root := Control.new()
-	ch_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ch_root.set_anchors_preset(Control.PRESET_CENTER)
-	add_child(ch_root)
+	# Small crisp crosshair anchored directly at viewport center
+	var ch := Control.new()
+	ch.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ch.anchor_left = 0.5
+	ch.anchor_right = 0.5
+	ch.anchor_top = 0.5
+	ch.anchor_bottom = 0.5
+	ch.offset_left = 0.0
+	ch.offset_right = 0.0
+	ch.offset_top = 0.0
+	ch.offset_bottom = 0.0
+	add_child(ch)
 
 	_crosshair_dot = ColorRect.new()
-	_crosshair_dot.color = Color(0.90, 0.89, 0.86, 0.55)
-	_crosshair_dot.size = Vector2(2, 2)
-	_crosshair_dot.position = Vector2(-1, -1)
+	_crosshair_dot.color = Color(0.95, 0.92, 0.88, 0.72)
+	_crosshair_dot.offset_left = -1.0
+	_crosshair_dot.offset_top = -1.0
+	_crosshair_dot.offset_right = 1.0
+	_crosshair_dot.offset_bottom = 1.0
 	_crosshair_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ch_root.add_child(_crosshair_dot)
+	ch.add_child(_crosshair_dot)
 
-	var arm_specs: Array = [
-		[Vector2(-1, -10), Vector2(2, 5)],  # top
-		[Vector2(-1, 5), Vector2(2, 5)],    # bottom
-		[Vector2(-10, -1), Vector2(5, 2)],  # left
-		[Vector2(5, -1), Vector2(5, 2)],    # right
-	]
-	for spec in arm_specs:
+	for spec in [
+		[-1.0, -10.0, 1.0, -5.0],
+		[-1.0, 5.0, 1.0, 10.0],
+		[-10.0, -1.0, -5.0, 1.0],
+		[5.0, -1.0, 10.0, 1.0],
+	]:
 		var arm := ColorRect.new()
-		arm.position = spec[0]
-		arm.size = spec[1]
-		arm.color = Color(0.90, 0.89, 0.86, 0.28)
+		arm.offset_left = spec[0]
+		arm.offset_top = spec[1]
+		arm.offset_right = spec[2]
+		arm.offset_bottom = spec[3]
+		arm.color = Color(0.95, 0.92, 0.88, 0.34)
 		arm.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		ch_root.add_child(arm)
+		ch.add_child(arm)
 		_crosshair_arms.append(arm)
 
-	# Top-left: restrained wave + player count only (no tick rate, no ping)
+	# Top-left: wave + player count only (no tick rate / no ping)
 	_wave_label = Label.new()
-	_wave_label.position = Vector2(28, 22)
-	_wave_label.add_theme_font_size_override("font_size", 15)
-	_wave_label.modulate = Color(COL_TEXT.r, COL_TEXT.g, COL_TEXT.b, 0.88)
-	_wave_label.text = "Wave 0"
+	_wave_label.anchor_left = 0.0
+	_wave_label.anchor_top = 0.0
+	_wave_label.offset_left = 24.0
+	_wave_label.offset_top = 20.0
+	_wave_label.offset_right = 320.0
+	_wave_label.offset_bottom = 44.0
+	_wave_label.add_theme_font_size_override("font_size", 17)
+	_wave_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	_wave_label.add_theme_constant_override("shadow_offset_y", 1)
+	_wave_label.modulate = COL_TEXT
+	_wave_label.text = "WAVE 0"
+	_wave_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_wave_label)
 
 	_players_label = Label.new()
-	_players_label.position = Vector2(28, 43)
+	_players_label.anchor_left = 0.0
+	_players_label.anchor_top = 0.0
+	_players_label.offset_left = 24.0
+	_players_label.offset_top = 44.0
+	_players_label.offset_right = 240.0
+	_players_label.offset_bottom = 64.0
 	_players_label.add_theme_font_size_override("font_size", 12)
-	_players_label.modulate = Color(COL_MUTED.r, COL_MUTED.g, COL_MUTED.b, 0.78)
+	_players_label.modulate = COL_MUTED
 	_players_label.text = "1 player"
+	_players_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_players_label)
 
-	# Top-center: atmospheric Hive Mind alert text (unboxed, flickers contextually)
+	# Top-center: atmospheric Hive Mind alert
 	_alert_label = Label.new()
-	_alert_label.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_alert_label.position = Vector2(-280, 26)
-	_alert_label.custom_minimum_size = Vector2(560, 0)
+	_alert_label.anchor_left = 0.5
+	_alert_label.anchor_right = 0.5
+	_alert_label.anchor_top = 0.0
+	_alert_label.offset_left = -300.0
+	_alert_label.offset_right = 300.0
+	_alert_label.offset_top = 22.0
+	_alert_label.offset_bottom = 86.0
 	_alert_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_alert_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_alert_label.add_theme_font_size_override("font_size", 14)
-	_alert_label.modulate = Color(COL_TEXT.r, COL_TEXT.g, COL_TEXT.b, 0.0)
+	_alert_label.add_theme_font_size_override("font_size", 15)
+	_alert_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
+	_alert_label.add_theme_constant_override("shadow_offset_y", 1)
+	_alert_label.modulate = Color(COL_RED_BRIGHT.r, COL_RED_BRIGHT.g, COL_RED_BRIGHT.b, 0.0)
 	_alert_label.text = ""
+	_alert_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_alert_label)
 
-	# Bottom-left: minimal health indicator with hairline bar
+	# Bottom-left: HP readout + crimson hairline bar (Chat sits cleanly ABOVE at offset_bottom = -96)
 	_hp_label = Label.new()
-	_hp_label.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_hp_label.position = Vector2(28, -62)
-	_hp_label.add_theme_font_size_override("font_size", 26)
-	_hp_label.modulate = Color(COL_TEXT.r, COL_TEXT.g, COL_TEXT.b, 0.90)
-	_hp_label.text = "100"
+	_hp_label.anchor_left = 0.0
+	_hp_label.anchor_top = 1.0
+	_hp_label.anchor_bottom = 1.0
+	_hp_label.offset_left = 24.0
+	_hp_label.offset_right = 220.0
+	_hp_label.offset_top = -72.0
+	_hp_label.offset_bottom = -34.0
+	_hp_label.add_theme_font_size_override("font_size", 28)
+	_hp_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
+	_hp_label.add_theme_constant_override("shadow_offset_y", 1)
+	_hp_label.modulate = COL_TEXT
+	_hp_label.text = "100 HP"
+	_hp_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_hp_label)
 
 	var bar_bg := ColorRect.new()
-	bar_bg.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	bar_bg.position = Vector2(28, -28)
-	bar_bg.size = Vector2(96, 2)
-	bar_bg.color = Color(0.85, 0.84, 0.80, 0.16)
+	bar_bg.anchor_left = 0.0
+	bar_bg.anchor_top = 1.0
+	bar_bg.anchor_bottom = 1.0
+	bar_bg.offset_left = 24.0
+	bar_bg.offset_right = 154.0
+	bar_bg.offset_top = -32.0
+	bar_bg.offset_bottom = -28.0
+	bar_bg.color = Color(0.28, 0.10, 0.11, 0.65)
 	bar_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bar_bg)
 
 	_hp_bar_fill = ColorRect.new()
-	_hp_bar_fill.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
-	_hp_bar_fill.position = Vector2(28, -28)
-	_hp_bar_fill.size = Vector2(96, 2)
-	_hp_bar_fill.color = Color(0.86, 0.85, 0.82, 0.80)
+	_hp_bar_fill.anchor_left = 0.0
+	_hp_bar_fill.anchor_top = 1.0
+	_hp_bar_fill.anchor_bottom = 1.0
+	_hp_bar_fill.offset_left = 24.0
+	_hp_bar_fill.offset_right = 154.0
+	_hp_bar_fill.offset_top = -32.0
+	_hp_bar_fill.offset_bottom = -28.0
+	_hp_bar_fill.color = COL_RED_BRIGHT
 	_hp_bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_hp_bar_fill)
 
-	# Bottom-right: active weapon only (ZServer protocol v1 does not transmit ammo)
+	# Bottom-right: active weapon only (protocol v1 omits ammo)
 	_weapon_label = Label.new()
-	_weapon_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_weapon_label.position = Vector2(-248, -50)
-	_weapon_label.custom_minimum_size = Vector2(220, 0)
+	_weapon_label.anchor_left = 1.0
+	_weapon_label.anchor_right = 1.0
+	_weapon_label.anchor_top = 1.0
+	_weapon_label.anchor_bottom = 1.0
+	_weapon_label.offset_left = -244.0
+	_weapon_label.offset_right = -24.0
+	_weapon_label.offset_top = -64.0
+	_weapon_label.offset_bottom = -36.0
 	_weapon_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_weapon_label.add_theme_font_size_override("font_size", 16)
-	_weapon_label.modulate = Color(COL_TEXT.r, COL_TEXT.g, COL_TEXT.b, 0.86)
+	_weapon_label.add_theme_font_size_override("font_size", 20)
+	_weapon_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
+	_weapon_label.add_theme_constant_override("shadow_offset_y", 1)
+	_weapon_label.modulate = COL_TEXT
 	_weapon_label.text = "MK18"
+	_weapon_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_weapon_label)
 
 	_weapon_slot_label = Label.new()
-	_weapon_slot_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_weapon_slot_label.position = Vector2(-248, -30)
-	_weapon_slot_label.custom_minimum_size = Vector2(220, 0)
+	_weapon_slot_label.anchor_left = 1.0
+	_weapon_slot_label.anchor_right = 1.0
+	_weapon_slot_label.anchor_top = 1.0
+	_weapon_slot_label.anchor_bottom = 1.0
+	_weapon_slot_label.offset_left = -244.0
+	_weapon_slot_label.offset_right = -24.0
+	_weapon_slot_label.offset_top = -36.0
+	_weapon_slot_label.offset_bottom = -18.0
 	_weapon_slot_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_weapon_slot_label.add_theme_font_size_override("font_size", 11)
-	_weapon_slot_label.modulate = Color(COL_DIM.r, COL_DIM.g, COL_DIM.b, 0.82)
+	_weapon_slot_label.modulate = COL_MUTED
 	_weapon_slot_label.text = "2 / 5"
+	_weapon_slot_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_weapon_slot_label)
 
-	# Center-bottom downed state indication
+	# Quiet bottom-center keybind hint
+	var hint := Label.new()
+	hint.anchor_left = 0.5
+	hint.anchor_right = 0.5
+	hint.anchor_top = 1.0
+	hint.anchor_bottom = 1.0
+	hint.offset_left = -180.0
+	hint.offset_right = 180.0
+	hint.offset_top = -30.0
+	hint.offset_bottom = -12.0
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hint.add_theme_font_size_override("font_size", 11)
+	hint.modulate = Color(0.58, 0.52, 0.52, 0.55)
+	hint.text = "T Chat   ·   / Command   ·   Esc Pause"
+	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(hint)
+
+	# Downed indicator centered below crosshair
 	_downed_label = Label.new()
 	_downed_label.visible = false
-	_downed_label.set_anchors_preset(Control.PRESET_CENTER)
-	_downed_label.position = Vector2(-220, 44)
-	_downed_label.custom_minimum_size = Vector2(440, 0)
+	_downed_label.anchor_left = 0.5
+	_downed_label.anchor_right = 0.5
+	_downed_label.anchor_top = 0.5
+	_downed_label.anchor_bottom = 0.5
+	_downed_label.offset_left = -220.0
+	_downed_label.offset_right = 220.0
+	_downed_label.offset_top = 42.0
+	_downed_label.offset_bottom = 74.0
 	_downed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_downed_label.add_theme_font_size_override("font_size", 16)
-	_downed_label.modulate = COL_DANGER
-	_downed_label.text = "DOWNED — Awaiting wave reset"
+	_downed_label.add_theme_font_size_override("font_size", 18)
+	_downed_label.modulate = COL_RED_BRIGHT
+	_downed_label.text = "DOWNED — AWAITING WAVE RESET"
+	_downed_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_downed_label)
 
 func _build_pause_menu() -> void:
 	_pause_backdrop = ColorRect.new()
 	_pause_backdrop.visible = false
-	_pause_backdrop.color = Color(0.015, 0.016, 0.020, 0.62)
-	_pause_backdrop.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_pause_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_pause_backdrop.color = Color(0.015, 0.008, 0.010, 0.72)
+	_pause_backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	add_child(_pause_backdrop)
 
 	var center := CenterContainer.new()
-	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_pause_backdrop.add_child(center)
 
 	_pause_panel = PanelContainer.new()
-	_pause_panel.custom_minimum_size = Vector2(300, 0)
+	_pause_panel.custom_minimum_size = Vector2(320, 0)
 	_pause_panel.add_theme_stylebox_override("panel", _make_style(COL_PANEL, COL_BORDER, 2, 24))
 	center.add_child(_pause_panel)
 
 	var stack := VBoxContainer.new()
 	_pause_panel.add_child(stack)
 
-	# --- Root: strictly 4 options (Resume, Settings, Controls, Disconnect) ---
+	# Strictly 4 options: Resume, Settings, Controls, Disconnect
 	_pause_root_box = VBoxContainer.new()
 	_pause_root_box.add_theme_constant_override("separation", 8)
 	stack.add_child(_pause_root_box)
 
 	var heading := Label.new()
-	heading.text = "Paused"
-	heading.add_theme_font_size_override("font_size", 20)
-	heading.modulate = COL_TEXT
+	heading.text = "PAUSED"
+	heading.add_theme_font_size_override("font_size", 22)
+	heading.modulate = COL_RED_BRIGHT
 	_pause_root_box.add_child(heading)
-
 	_pause_root_box.add_child(_make_hairline())
 
-	var root_gap := Control.new()
-	root_gap.custom_minimum_size = Vector2(0, 4)
-	_pause_root_box.add_child(root_gap)
+	_pause_root_box.add_child(_make_pause_button("RESUME", func(): _set_pause_open(false), false))
+	_pause_root_box.add_child(_make_pause_button("SETTINGS", func(): _show_pause_view(PauseView.SETTINGS), false))
+	_pause_root_box.add_child(_make_pause_button("CONTROLS", func(): _show_pause_view(PauseView.CONTROLS), false))
+	_pause_root_box.add_child(_make_pause_button("DISCONNECT", _disconnect_to_menu, true))
 
-	_pause_root_box.add_child(_make_pause_button("Resume", func(): _set_pause_open(false), false))
-	_pause_root_box.add_child(_make_pause_button("Settings", func(): _show_pause_view(PauseView.SETTINGS), false))
-	_pause_root_box.add_child(_make_pause_button("Controls", func(): _show_pause_view(PauseView.CONTROLS), false))
-	_pause_root_box.add_child(_make_pause_button("Disconnect", _disconnect_to_menu, true))
-
-	# --- Settings sub-view (Audio / Display / Controls / Gameplay + Diagnostics) ---
 	_pause_settings_box = _build_pause_settings()
 	_pause_settings_box.visible = false
 	stack.add_child(_pause_settings_box)
 
-	# --- Controls sub-view ---
 	_pause_controls_box = _build_pause_controls()
 	_pause_controls_box.visible = false
 	stack.add_child(_pause_controls_box)
@@ -276,15 +359,15 @@ func _build_pause_settings() -> VBoxContainer:
 
 	var header := HBoxContainer.new()
 	var title := Label.new()
-	title.text = "Settings"
+	title.text = "SETTINGS"
 	title.add_theme_font_size_override("font_size", 18)
-	title.modulate = COL_TEXT
+	title.modulate = COL_RED_BRIGHT
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
 
 	var back_btn := Button.new()
-	back_btn.text = "Back"
-	back_btn.custom_minimum_size = Vector2(74, 30)
+	back_btn.text = "BACK"
+	back_btn.custom_minimum_size = Vector2(78, 30)
 	_style_ghost_btn(back_btn)
 	back_btn.pressed.connect(func(): _show_pause_view(PauseView.ROOT))
 	header.add_child(back_btn)
@@ -293,45 +376,42 @@ func _build_pause_settings() -> VBoxContainer:
 	var cat_row := HBoxContainer.new()
 	cat_row.add_theme_constant_override("separation", 6)
 	root.add_child(cat_row)
-
 	for entry in [
-		[SettingsCategory.AUDIO, "Audio"],
-		[SettingsCategory.DISPLAY, "Display"],
-		[SettingsCategory.CONTROLS, "Controls"],
-		[SettingsCategory.GAMEPLAY, "Gameplay"],
+		[SettingsCategory.AUDIO, "AUDIO"],
+		[SettingsCategory.DISPLAY, "DISPLAY"],
+		[SettingsCategory.CONTROLS, "CONTROLS"],
+		[SettingsCategory.GAMEPLAY, "GAMEPLAY"],
 	]:
-		var cat_id: SettingsCategory = entry[0]
+		var cid: SettingsCategory = entry[0]
 		var btn := Button.new()
 		btn.text = entry[1]
-		btn.custom_minimum_size = Vector2(88, 30)
-		btn.pressed.connect(func(): _switch_settings_category(cat_id))
-		_settings_cat_buttons[cat_id] = btn
+		btn.custom_minimum_size = Vector2(92, 30)
+		btn.pressed.connect(func(): _switch_settings_category(cid))
+		_settings_cat_buttons[cid] = btn
 		cat_row.add_child(btn)
 
 	root.add_child(_make_hairline())
 
 	var stack := MarginContainer.new()
-	stack.custom_minimum_size = Vector2(0, 196)
+	stack.custom_minimum_size = Vector2(0, 200)
 	root.add_child(stack)
 
-	# Audio
 	var audio_col := VBoxContainer.new()
 	audio_col.add_theme_constant_override("separation", 8)
 	for bus_name in AUDIO_BUSES:
 		var bname: String = bus_name
-		var cur_gain: float = float(AppConfig.bus_gains.get(bname, 0.8))
-		var val_ref: Array = []
-		var pair := _add_slider_row(audio_col, _format_bus_label(bname), 0.0, 1.0, 0.02, cur_gain, func(v):
+		var cur: float = float(AppConfig.bus_gains.get(bname, 0.8))
+		var vref: Array = []
+		var pair := _add_slider_row(audio_col, _format_bus_label(bname), 0.0, 1.0, 0.02, cur, func(v):
 			AppConfig.set_bus_gain(bname, v)
-			if not val_ref.is_empty():
-				val_ref[0].text = "%d%%" % int(round(v * 100.0))
+			if not vref.is_empty():
+				vref[0].text = "%d%%" % int(round(v * 100.0))
 		)
-		val_ref.append(pair[1])
-		pair[1].text = "%d%%" % int(round(cur_gain * 100.0))
+		vref.append(pair[1])
+		pair[1].text = "%d%%" % int(round(cur * 100.0))
 	_settings_cat_panels[SettingsCategory.AUDIO] = audio_col
 	stack.add_child(audio_col)
 
-	# Display
 	var disp_col := VBoxContainer.new()
 	disp_col.add_theme_constant_override("separation", 12)
 	var fov_pair := _add_slider_row(disp_col, "Field of View", 60.0, 110.0, 1.0, AppConfig.default_fov, func(v):
@@ -346,7 +426,7 @@ func _build_pause_settings() -> VBoxContainer:
 	_fov_val_label.text = "%d°" % int(round(AppConfig.default_fov))
 
 	var crt_chk := CheckButton.new()
-	crt_chk.text = "Film Grain & CRT Overlay"
+	crt_chk.text = "Film Grain & Red CRT Overlay"
 	crt_chk.button_pressed = AppConfig.enable_crt_overlay
 	crt_chk.toggled.connect(func(enabled):
 		AppConfig.enable_crt_overlay = enabled
@@ -357,7 +437,6 @@ func _build_pause_settings() -> VBoxContainer:
 	_settings_cat_panels[SettingsCategory.DISPLAY] = disp_col
 	stack.add_child(disp_col)
 
-	# Controls
 	var ctrl_col := VBoxContainer.new()
 	ctrl_col.add_theme_constant_override("separation", 12)
 	var sens_pair := _add_slider_row(ctrl_col, "Mouse Sensitivity", 0.0005, 0.006, 0.0001, AppConfig.mouse_sensitivity, func(v):
@@ -369,7 +448,6 @@ func _build_pause_settings() -> VBoxContainer:
 	_settings_cat_panels[SettingsCategory.CONTROLS] = ctrl_col
 	stack.add_child(ctrl_col)
 
-	# Gameplay (includes relocated Diagnostics)
 	var game_col := VBoxContainer.new()
 	game_col.add_theme_constant_override("separation", 10)
 	var drift_pair := _add_slider_row(game_col, "Drift Snap Threshold", 0.5, 8.0, 0.25, AppConfig.drift_snap_threshold, func(v):
@@ -388,8 +466,8 @@ func _build_pause_settings() -> VBoxContainer:
 
 	game_col.add_child(_make_hairline())
 	var diag_cap := Label.new()
-	diag_cap.text = "Diagnostics"
-	diag_cap.add_theme_font_size_override("font_size", 11)
+	diag_cap.text = "DIAGNOSTICS"
+	diag_cap.add_theme_font_size_override("font_size", 10)
 	diag_cap.modulate = COL_DIM
 	game_col.add_child(diag_cap)
 
@@ -397,7 +475,6 @@ func _build_pause_settings() -> VBoxContainer:
 	_diag_tick_lbl = _make_diag_row(game_col, "Tick")
 	_diag_rtt_lbl = _make_diag_row(game_col, "Latency")
 	_diag_entities_lbl = _make_diag_row(game_col, "Entities")
-
 	_settings_cat_panels[SettingsCategory.GAMEPLAY] = game_col
 	stack.add_child(game_col)
 
@@ -405,8 +482,8 @@ func _build_pause_settings() -> VBoxContainer:
 	var footer := HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 10)
 	var save_btn := Button.new()
-	save_btn.text = "Save"
-	save_btn.custom_minimum_size = Vector2(92, 32)
+	save_btn.text = "SAVE"
+	save_btn.custom_minimum_size = Vector2(96, 32)
 	_style_ghost_btn(save_btn)
 	save_btn.pressed.connect(func():
 		AppConfig.save_settings()
@@ -432,23 +509,22 @@ func _build_pause_controls() -> VBoxContainer:
 
 	var header := HBoxContainer.new()
 	var title := Label.new()
-	title.text = "Controls"
+	title.text = "CONTROLS"
 	title.add_theme_font_size_override("font_size", 18)
-	title.modulate = COL_TEXT
+	title.modulate = COL_RED_BRIGHT
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(title)
 
 	var back_btn := Button.new()
-	back_btn.text = "Back"
-	back_btn.custom_minimum_size = Vector2(74, 30)
+	back_btn.text = "BACK"
+	back_btn.custom_minimum_size = Vector2(78, 30)
 	_style_ghost_btn(back_btn)
 	back_btn.pressed.connect(func(): _show_pause_view(PauseView.ROOT))
 	header.add_child(back_btn)
 	root.add_child(header)
-
 	root.add_child(_make_hairline())
 
-	var bindings: Array = [
+	for entry in [
 		["Move", "W A S D / Arrows"],
 		["Sprint / Jump", "Shift / Space"],
 		["Fire / Melee", "Left Mouse"],
@@ -456,13 +532,13 @@ func _build_pause_controls() -> VBoxContainer:
 		["Radio Chat", "T"],
 		["Commands", "/"],
 		["Autocomplete", "Tab"],
+		["Mouse Lock Toggle", "F2"],
 		["Pause", "Esc"],
-	]
-	for entry in bindings:
+	]:
 		var row := HBoxContainer.new()
 		var act := Label.new()
 		act.text = entry[0]
-		act.custom_minimum_size = Vector2(150, 0)
+		act.custom_minimum_size = Vector2(160, 0)
 		act.add_theme_font_size_override("font_size", 13)
 		act.modulate = COL_TEXT
 		row.add_child(act)
@@ -471,7 +547,7 @@ func _build_pause_controls() -> VBoxContainer:
 		keys.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		keys.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		keys.add_theme_font_size_override("font_size", 12)
-		keys.modulate = COL_MUTED
+		keys.modulate = Color(0.95, 0.36, 0.36)
 		row.add_child(keys)
 		root.add_child(row)
 
@@ -481,11 +557,11 @@ func _make_pause_button(label_txt: String, cb: Callable, is_danger: bool) -> But
 	var btn := Button.new()
 	btn.text = label_txt
 	btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	btn.custom_minimum_size = Vector2(0, 40)
-	btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 2, 12))
-	var hover_bg := Color(0.28, 0.08, 0.08, 0.6) if is_danger else COL_SURFACE
-	btn.add_theme_stylebox_override("hover", _make_style(hover_bg, Color(0, 0, 0, 0), 2, 12))
-	btn.modulate = Color(0.84, 0.42, 0.40) if is_danger else COL_TEXT
+	btn.custom_minimum_size = Vector2(0, 42)
+	btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), Color(0.24, 0.08, 0.09, 0.7), 2, 14))
+	var hover_bg := Color(0.56, 0.10, 0.12, 0.85) if is_danger else COL_SURFACE
+	btn.add_theme_stylebox_override("hover", _make_style(hover_bg, COL_RED_BRIGHT, 2, 14))
+	btn.modulate = Color(0.98, 0.42, 0.42) if is_danger else COL_TEXT
 	btn.pressed.connect(cb)
 	return btn
 
@@ -513,12 +589,12 @@ func _switch_settings_category(cat: SettingsCategory) -> void:
 	for key in _settings_cat_buttons.keys():
 		var btn: Button = _settings_cat_buttons[key]
 		if key == cat:
-			btn.add_theme_stylebox_override("normal", _make_style(COL_SURFACE, COL_BORDER, 2, 8))
-			btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE, COL_BORDER, 2, 8))
+			btn.add_theme_stylebox_override("normal", _make_style(COL_SURFACE, COL_RED, 2, 8))
+			btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE, COL_RED_BRIGHT, 2, 8))
 			btn.modulate = COL_TEXT
 		else:
 			btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 2, 8))
-			btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE, Color(0, 0, 0, 0), 2, 8))
+			btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE, COL_BORDER, 2, 8))
 			btn.modulate = COL_MUTED
 	if cat == SettingsCategory.GAMEPLAY:
 		_refresh_diagnostics()
@@ -556,7 +632,7 @@ func _add_slider_row(parent: VBoxContainer, label_txt: String, min_v: float, max
 	val_lbl.custom_minimum_size = Vector2(58, 0)
 	val_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	val_lbl.add_theme_font_size_override("font_size", 11)
-	val_lbl.modulate = COL_MUTED
+	val_lbl.modulate = Color(0.95, 0.36, 0.36)
 	row.add_child(val_lbl)
 	parent.add_child(row)
 	return [sl, val_lbl]
@@ -569,26 +645,26 @@ func _format_bus_label(bus_name: String) -> String:
 
 func _make_hairline() -> ColorRect:
 	var r := ColorRect.new()
-	r.color = Color(0.18, 0.19, 0.22, 0.65)
+	r.color = COL_BORDER
 	r.custom_minimum_size = Vector2(0, 1)
 	r.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	return r
 
 func _make_style(bg: Color, border: Color, radius: int, pad: int) -> StyleBoxFlat:
-	var style := StyleBoxFlat.new()
-	style.bg_color = bg
-	style.border_color = border
-	style.set_border_width_all(1 if border.a > 0.01 else 0)
-	style.set_corner_radius_all(radius)
-	style.content_margin_left = pad
-	style.content_margin_right = pad
-	style.content_margin_top = mini(pad, 10)
-	style.content_margin_bottom = mini(pad, 10)
-	return style
+	var s := StyleBoxFlat.new()
+	s.bg_color = bg
+	s.border_color = border
+	s.set_border_width_all(1 if border.a > 0.01 else 0)
+	s.set_corner_radius_all(radius)
+	s.content_margin_left = pad
+	s.content_margin_right = pad
+	s.content_margin_top = mini(pad, 10)
+	s.content_margin_bottom = mini(pad, 10)
+	return s
 
 func _style_ghost_btn(btn: Button) -> void:
 	btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), COL_BORDER, 2, 8))
-	btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE, COL_BORDER, 2, 8))
+	btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE, COL_RED, 2, 8))
 	btn.modulate = COL_MUTED
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -607,12 +683,10 @@ func _show_pause_view(view: PauseView) -> void:
 	if view == PauseView.SETTINGS:
 		_refresh_diagnostics()
 
-func is_pause_open() -> bool:
-	return _pause_open
-
 func _set_pause_open(open: bool) -> void:
 	_pause_open = open
 	_pause_backdrop.visible = open
+	_pause_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP if open else Control.MOUSE_FILTER_IGNORE
 	if open:
 		_show_pause_view(PauseView.ROOT)
 	if is_instance_valid(_local_player) and _local_player.has_method("set_pause_blocked"):
@@ -634,35 +708,29 @@ func _process(delta: float) -> void:
 	_damage_pulse = maxf(0.0, _damage_pulse - delta * 2.0)
 	_interference_pulse = maxf(0.0, _interference_pulse - delta * 0.9)
 
-	# Restrained crosshair hit feedback
-	var hit_col: Color = COL_HEADSHOT if _hit_headshot else COL_DANGER
+	var hit_col: Color = COL_HEADSHOT if _hit_headshot else COL_RED_BRIGHT
 	for arm in _crosshair_arms:
-		arm.color = Color(0.90, 0.89, 0.86, 0.28).lerp(hit_col, _hit_flash * 0.92)
-		arm.color.a = lerpf(0.28, 0.92, _hit_flash)
-	_crosshair_dot.color = Color(0.90, 0.89, 0.86, 0.55).lerp(hit_col, _hit_flash)
+		arm.color = Color(0.95, 0.92, 0.88, 0.34).lerp(hit_col, _hit_flash * 0.92)
+		arm.color.a = lerpf(0.34, 0.95, _hit_flash)
+	_crosshair_dot.color = Color(0.95, 0.92, 0.88, 0.72).lerp(hit_col, _hit_flash)
 
-	# Contextual Hive Mind flicker / fade
 	if _alert_timer > 0.0:
 		_alert_timer -= delta
 		var fade_in: float = minf(1.0, (8.5 - _alert_timer) * 3.0)
 		var fade_out: float = minf(1.0, _alert_timer * 0.8)
-		var flicker: float = 1.0
-		if _interference_pulse > 0.15:
-			flicker = 0.72 + 0.28 * sin(_flicker_time * 47.0)
-		_alert_label.modulate = Color(COL_DANGER.r * 1.05, 0.78, 0.75, clampf(minf(fade_in, fade_out) * flicker, 0.0, 0.92))
+		var flicker: float = 0.74 + 0.26 * sin(_flicker_time * 47.0) if _interference_pulse > 0.15 else 1.0
+		_alert_label.modulate = Color(COL_RED_BRIGHT.r, 0.74, 0.72, clampf(minf(fade_in, fade_out) * flicker, 0.0, 0.96))
 		if _alert_timer <= 0.0:
 			_alert_label.text = ""
 			_alert_label.modulate.a = 0.0
 
-	# Contextual damage / proximity / interference shader feedback
 	var low_hp: float = clampf((1.0 - _hp_ratio) * 0.75, 0.0, 0.75)
-	var prox: float = clampf(1.0 - (_nearest_zombie / 14.0), 0.0, 0.42)
-	var vig_intensity: float = clampf(maxf(_damage_pulse, low_hp * 0.8 + prox * 0.32), 0.0, 0.92)
-	_vignette_mat.set_shader_parameter("intensity", vig_intensity)
+	var prox: float = clampf(1.0 - (_nearest_zombie / 14.0), 0.0, 0.40)
 	var inter: float = clampf(maxf(_interference_pulse * 0.75, _damage_pulse * 0.35), 0.0, 0.85)
+	_vignette_mat.set_shader_parameter("intensity", clampf(maxf(_damage_pulse, low_hp * 0.8 + prox * 0.32), 0.0, 0.90))
 	_vignette_mat.set_shader_parameter("interference", inter)
-	if _crt_mat != null:
-		_crt_mat.set_shader_parameter("interference", inter * 0.65)
+	if _crt_mat != null and _crt_overlay.visible:
+		_crt_mat.set_shader_parameter("interference", inter * 0.6)
 
 func _on_snapshot(snap: Dictionary) -> void:
 	_last_tick = int(snap.get("tick", 0))
@@ -673,13 +741,13 @@ func _on_snapshot(snap: Dictionary) -> void:
 	var phase_raw: String = String(snap.get("phase", "lobby")).to_lower()
 	var remaining: int = int(ceil(maxf(0.0, float(snap.get("phase_remaining_secs", 0.0)))))
 	if phase_raw == "intermission" and remaining > 0:
-		_wave_label.text = "Wave %d · Intermission %ds" % [wave, remaining]
+		_wave_label.text = "WAVE %d · INTERMISSION %ds" % [wave, remaining]
 	elif phase_raw == "lobby":
-		_wave_label.text = "Wave %d · Lobby" % wave
+		_wave_label.text = "WAVE %d · LOBBY" % wave
 	elif phase_raw == "active":
-		_wave_label.text = "Wave %d" % wave
+		_wave_label.text = "WAVE %d" % wave
 	else:
-		_wave_label.text = "Wave %d · %s" % [wave, phase_raw.replace("_", " ").capitalize()]
+		_wave_label.text = "WAVE %d · %s" % [wave, phase_raw.replace("_", " ").to_upper()]
 
 	_players_label.text = "%d player" % _last_alive_players if _last_alive_players == 1 else "%d players" % _last_alive_players
 
@@ -689,11 +757,11 @@ func _on_snapshot(snap: Dictionary) -> void:
 			var max_hp: float = maxf(1.0, float(p.get("max_hp", 100.0)))
 			var ratio: float = clampf(hp / max_hp, 0.0, 1.0)
 			var alive: bool = bool(p.get("alive", true))
-			_hp_label.text = "%d" % int(round(hp)) if alive else "DOWNED"
+			_hp_label.text = "%d HP" % int(round(hp)) if alive else "DOWNED"
 			var critical: bool = (hp <= 30.0 or not alive)
-			_hp_label.modulate = COL_DANGER if critical else Color(COL_TEXT.r, COL_TEXT.g, COL_TEXT.b, 0.90)
-			_hp_bar_fill.size.x = 96.0 * (ratio if alive else 0.0)
-			_hp_bar_fill.color = COL_DANGER if critical else Color(COL_TEXT.r, COL_TEXT.g, COL_TEXT.b, 0.78)
+			_hp_label.modulate = COL_RED_BRIGHT if critical else COL_TEXT
+			_hp_bar_fill.offset_right = 24.0 + 130.0 * (ratio if alive else 0.0)
+			_hp_bar_fill.color = COL_RED_BRIGHT if critical else COL_RED
 			_downed_label.visible = not alive
 
 	if _pause_open and _pause_view == PauseView.SETTINGS:
@@ -721,15 +789,12 @@ func _on_weapon_changed(weapon_id: String) -> void:
 	var w: Dictionary = ZServerCatalog.get_weapon(weapon_id)
 	_weapon_label.text = String(w.get("short", weapon_id))
 	var idx: int = ZServerCatalog.WEAPON_ORDER.find(weapon_id)
-	if idx >= 0:
-		_weapon_slot_label.text = "%d / %d" % [idx + 1, ZServerCatalog.WEAPON_ORDER.size()]
-	else:
-		_weapon_slot_label.text = ""
+	_weapon_slot_label.text = "%d / %d" % [idx + 1, ZServerCatalog.WEAPON_ORDER.size()] if idx >= 0 else ""
 
 func _on_hive_alert(wave: int, event_name: Variant, warnings: Array) -> void:
 	var parts: Array[String] = []
 	if event_name != null and String(event_name) != "":
-		parts.append("Wave %d — %s" % [wave, String(event_name)])
+		parts.append("WAVE %d — %s" % [wave, String(event_name).to_upper()])
 	for w in warnings:
 		var txt: String = String(w).strip_edges()
 		if txt != "":

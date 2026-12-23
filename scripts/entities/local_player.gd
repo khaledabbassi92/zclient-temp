@@ -1,6 +1,8 @@
 extends CharacterBody3D
-## First-person capsule rig with instant local responsiveness,
-## throttled 20 Hz move_intent emission, and headshot-aware aim raycast.
+## Ground-up first-person controller built to eliminate mouse lockups.
+## Uses _input() for mouse look (never blocked by Area3D picking or HUD labels),
+## disables viewport physics_object_picking so nearby zombies never hijack input,
+## and cleanly re-captures the mouse after scene transitions or focus changes.
 
 const WALK_SPEED: float = 5.4
 const SPRINT_SPEED: float = 8.4
@@ -30,13 +32,21 @@ var _viewmodel: MeshInstance3D
 
 func _ready() -> void:
 	current_weapon_id = AppConfig.default_weapon_id
+	# Critical fix: prevent Area3D zombie hitboxes from eating mouse motion/clicks
+	var vp := get_viewport()
+	if vp != null:
+		vp.physics_object_picking = false
 	_build_rig()
 	GameEventBus.chat_focus_changed.connect(_on_chat_focus_changed)
 	GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	# Defer mouse capture until the scene transition settles
+	call_deferred("_sync_input_lock")
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_IN:
+		call_deferred("_sync_input_lock")
 
 func _build_rig() -> void:
-	# Capsule body collision (never deleted when swapping visuals)
 	var col := CollisionShape3D.new()
 	var shape := CapsuleShape3D.new()
 	shape.radius = 0.4
@@ -56,18 +66,17 @@ func _build_rig() -> void:
 	_camera.near = 0.05
 	_head_pivot.add_child(_camera)
 
-	# Placeholder block weapon rig inside VisualMount so real arms/guns drop right in
 	var mount := Node3D.new()
 	mount.name = "VisualMount"
 	_camera.add_child(mount)
 
 	_viewmodel = MeshInstance3D.new()
 	var box := BoxMesh.new()
-	box.size = Vector3(0.09, 0.11, 0.44)
+	box.size = Vector3(0.085, 0.105, 0.44)
 	_viewmodel.mesh = box
 	_viewmodel.position = Vector3(0.24, -0.22, -0.38)
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.14, 0.16, 0.2)
+	mat.albedo_color = Color(0.09, 0.09, 0.10)
 	mat.metallic = 0.55
 	mat.roughness = 0.42
 	_viewmodel.material_override = mat
@@ -76,9 +85,9 @@ func _build_rig() -> void:
 	_muzzle_light = OmniLight3D.new()
 	_muzzle_light.name = "MuzzleSocket"
 	_muzzle_light.position = Vector3(0.24, -0.18, -0.68)
-	_muzzle_light.light_color = Color(1.0, 0.72, 0.32)
+	_muzzle_light.light_color = Color(1.0, 0.55, 0.24)
 	_muzzle_light.light_energy = 0.0
-	_muzzle_light.omni_range = 7.0
+	_muzzle_light.omni_range = 6.5
 	mount.add_child(_muzzle_light)
 
 func _on_chat_focus_changed(is_open: bool) -> void:
@@ -101,23 +110,35 @@ func select_weapon(weapon_id: String) -> void:
 		current_weapon_id = weapon_id
 		GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
 
-func _unhandled_input(event: InputEvent) -> void:
+func _input(event: InputEvent) -> void:
 	if input_blocked:
 		return
-	if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
-		if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+
+	# Re-capture mouse immediately on any left click if focus slipped
+	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			get_viewport().set_input_as_handled()
-		return
-	if event is InputEventMouseMotion:
+			return
+
+	# Always process mouse look directly in _input so zombies/Area3Ds can never eat it.
+	# Player can still look around while downed so the mouse never feels frozen.
+	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		_yaw -= event.relative.x * AppConfig.mouse_sensitivity
 		_pitch = clampf(_pitch - event.relative.y * AppConfig.mouse_sensitivity, -1.42, 1.42)
 		rotation.y = _yaw
-		_head_pivot.rotation.x = _pitch + _recoil_pitch
+		if _head_pivot != null:
+			_head_pivot.rotation.x = _pitch + _recoil_pitch
+		return
 
-	for i in range(ZServerCatalog.WEAPON_ORDER.size()):
-		if event.is_action_pressed("weapon_%d" % (i + 1)):
-			select_weapon(ZServerCatalog.WEAPON_ORDER[i])
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_F2:
+			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED else Input.MOUSE_MODE_CAPTURED
+			return
+		for i in range(ZServerCatalog.WEAPON_ORDER.size()):
+			if event.is_action_pressed("weapon_%d" % (i + 1)):
+				select_weapon(ZServerCatalog.WEAPON_ORDER[i])
+				return
 
 func _physics_process(delta: float) -> void:
 	_fire_cooldown = maxf(0.0, _fire_cooldown - delta)
@@ -153,7 +174,6 @@ func _physics_process(delta: float) -> void:
 
 	move_and_slide()
 
-	# Simple camera bob & footstep audio triggers
 	var horiz_speed: float = Vector2(velocity.x, velocity.z).length()
 	if is_on_floor() and horiz_speed > 0.6:
 		_bob_time += delta * (12.5 if sprinting else 8.8)
@@ -165,7 +185,7 @@ func _physics_process(delta: float) -> void:
 	else:
 		_head_pivot.position.y = lerpf(_head_pivot.position.y, 1.56, minf(1.0, delta * 10.0))
 
-	# Throttled 20 Hz network emit — skips redundant packets when stationary
+	# Throttled 20 Hz move_intent matching ZServer-Engine protocol v1
 	_send_accum += delta
 	var interval: float = 1.0 / maxf(1.0, AppConfig.move_send_hz)
 	if _send_accum >= interval:
@@ -183,7 +203,7 @@ func _fire_weapon() -> void:
 	_recoil_pitch += float(w.get("recoil", 0.015))
 	_viewmodel.position.z = -0.29
 	if current_weapon_id != "COMBAT_KNIFE":
-		_muzzle_light.light_energy = 4.2
+		_muzzle_light.light_energy = 4.0
 
 	var origin: Vector3 = _camera.global_position
 	var aim_dir: Vector3 = -_camera.global_transform.basis.z.normalized()
