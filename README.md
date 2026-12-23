@@ -16,7 +16,11 @@ Survival-horror multiplayer client for **ZServer-Engine** (`khaledabbassi92/ZSer
 - **Always-Visible Horror Chat (`scripts/ui/command_chat.gd`)**: Red-and-black translucent comms panel anchored explicitly above the bottom-left HP readout (`COMMS · ZSERVER` header + `[T] Transmit [/] Command` hint always visible, `MOUSE_FILTER_IGNORE` while closed). Preserves `All` / `Radio` / `Hive` / `Cmd` filters with unread counts, timestamps, `RADIO ›` / `CMD ›` prompt cue, repeated `Tab` autocomplete cycling, 30-entry `Up`/`Down` history, `PgUp`/`PgDn` scrolling, safe BBCode escaping, and crimson interference pulse on Hive Mind alerts and errors.
 - **Shaders (`shaders/damage_vignette.gdshader`, `shaders/horror_crt.gdshader`)**: Lightweight branchless red-tinted shaders preserving existing uniforms and adding subtle contextual `interference` distortion for Hive Mind events and damage spikes.
 
-All autoloads (`AppConfig`, `GameEventBus`, `ZServerClient`, `HorrorAudio`, `WorldSyncManager`), networking protocol v1, and the Rust server remain unmodified.
+- **ZServer-Engine Sector Sync (`scripts/autoload/zserver_client.gd`, `scripts/data/zserver_catalog.gd`, `scripts/autoload/world_sync_manager.gd`)**: Caught up to `khaledabbassi92/ZServer-Engine` commit `9a15916` with `claim_crate`, `wallet_update`, `loot_drop`, `death_summary`, `crate_claimed`, live `/api/v1/catalog` hydration, authenticated `/api/v1/me/{wallet,items,trades}` and `/api/v1/market` calls, `active_wave`/`safe_zone`/event/mutation tracking, `move_speed_multiplier`, initial equipped weapon sync, and `±30.0` arena bounds.
+- **Sector Terminal (`scripts/ui/sector_terminal.gd`)**: Red-and-black overlay (`B`) covering `LOADOUT`, `STORE`, `MARKET`, `TRADES`, and `SECTORS & PROFILE` wired to real server REST data and slash commands (`/equip`, `/use`, `/extract`, `/stash upgrade`, `/shop`, `/bank`, `/market`, `/trade`, and sector transfers). Keeps `MOUSE_FILTER_IGNORE` while closed.
+- **Supply Crates (`scripts/entities/supply_crate.gd`)**: Lightweight 3D crate beacons synced from `WorldSnapshot.supply_crates` with proximity `[E]` claim prompt (server-validated `<= 12m`).
+
+All autoloads preserve backwards-compatible signal signatures and remain pure Godot 4.
 
 ## Controls
 
@@ -26,6 +30,8 @@ All autoloads (`AppConfig`, `GameEventBus`, `ZServerClient`, `HorrorAudio`, `Wor
 | Sprint / Jump | `Shift` / `Space` |
 | Fire / Melee | Left Mouse |
 | Switch Weapons | `1` M9 · `2` MK18 · `3` M24 · `4` M320 · `5` K-Bar |
+| Claim Supply Crate | `E` |
+| Sector Terminal | `B` |
 | Radio Chat | `T` |
 | Command Prompt | `/` |
 | Autocomplete Cycle | `Tab` |

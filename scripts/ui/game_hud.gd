@@ -27,8 +27,12 @@ var _crosshair_arms: Array[ColorRect] = []
 var _crosshair_dot: ColorRect
 var _wave_label: Label
 var _players_label: Label
+var _event_label: Label
 var _alert_label: Label
+var _toast_label: Label
+var _crate_prompt: Label
 var _hp_label: Label
+var _cash_label: Label
 var _hp_bar_fill: ColorRect
 var _weapon_label: Label
 var _weapon_slot_label: Label
@@ -56,6 +60,8 @@ var _hit_flash: float = 0.0
 var _hit_headshot: bool = false
 var _damage_pulse: float = 0.0
 var _alert_timer: float = 0.0
+var _toast_timer: float = 0.0
+var _toast_color: Color = COL_TEXT
 var _interference_pulse: float = 0.0
 var _flicker_time: float = 0.0
 var _hp_ratio: float = 1.0
@@ -79,6 +85,11 @@ func _ready() -> void:
 	GameEventBus.threat_proximity_changed.connect(_on_threat)
 	GameEventBus.rtt_updated.connect(_on_rtt_updated)
 	GameEventBus.kicked.connect(_on_kicked)
+	GameEventBus.wallet_updated.connect(_on_wallet_updated)
+	GameEventBus.loot_dropped.connect(_on_loot_dropped)
+	GameEventBus.death_summary_received.connect(_on_death_summary)
+	GameEventBus.crate_claimed.connect(_on_crate_claimed)
+	GameEventBus.nearest_crate_changed.connect(_on_nearest_crate_changed)
 
 	var arena_root := get_parent().get_node_or_null("WorldEntities") as Node3D
 	var player := get_parent().get_node_or_null("LocalPlayer") as CharacterBody3D
@@ -176,6 +187,21 @@ func _build_hud() -> void:
 	_players_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_players_label)
 
+	# Contextual event / Hive mutation / Safe Zone line (only visible when active)
+	_event_label = Label.new()
+	_event_label.anchor_left = 0.0
+	_event_label.anchor_top = 0.0
+	_event_label.offset_left = 24.0
+	_event_label.offset_top = 64.0
+	_event_label.offset_right = 460.0
+	_event_label.offset_bottom = 86.0
+	_event_label.add_theme_font_size_override("font_size", 11)
+	_event_label.modulate = Color(0.95, 0.42, 0.36, 0.92)
+	_event_label.text = ""
+	_event_label.visible = false
+	_event_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_event_label)
+
 	# Top-center: atmospheric Hive Mind alert
 	_alert_label = Label.new()
 	_alert_label.anchor_left = 0.5
@@ -194,6 +220,25 @@ func _build_hud() -> void:
 	_alert_label.text = ""
 	_alert_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_alert_label)
+
+	# Top-right transient toast for XP, loot drops, crate claims, and death summary
+	_toast_label = Label.new()
+	_toast_label.anchor_left = 1.0
+	_toast_label.anchor_right = 1.0
+	_toast_label.anchor_top = 0.0
+	_toast_label.offset_left = -360.0
+	_toast_label.offset_right = -24.0
+	_toast_label.offset_top = 24.0
+	_toast_label.offset_bottom = 86.0
+	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_toast_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_toast_label.add_theme_font_size_override("font_size", 13)
+	_toast_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
+	_toast_label.add_theme_constant_override("shadow_offset_y", 1)
+	_toast_label.modulate = Color(1, 1, 1, 0)
+	_toast_label.text = ""
+	_toast_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_toast_label)
 
 	# Bottom-left: HP readout + crimson hairline bar (Chat sits cleanly ABOVE at offset_bottom = -96)
 	_hp_label = Label.new()
@@ -235,6 +280,22 @@ func _build_hud() -> void:
 	_hp_bar_fill.color = COL_RED_BRIGHT
 	_hp_bar_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_hp_bar_fill)
+
+	_cash_label = Label.new()
+	_cash_label.anchor_left = 0.0
+	_cash_label.anchor_top = 1.0
+	_cash_label.anchor_bottom = 1.0
+	_cash_label.offset_left = 170.0
+	_cash_label.offset_right = 420.0
+	_cash_label.offset_top = -54.0
+	_cash_label.offset_bottom = -30.0
+	_cash_label.add_theme_font_size_override("font_size", 12)
+	_cash_label.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
+	_cash_label.add_theme_constant_override("shadow_offset_y", 1)
+	_cash_label.modulate = Color(0.84, 0.72, 0.48, 0.88)
+	_cash_label.text = "$0 carried · $0 bank"
+	_cash_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_cash_label)
 
 	# Bottom-right: active weapon only (protocol v1 omits ammo)
 	_weapon_label = Label.new()
@@ -284,9 +345,28 @@ func _build_hud() -> void:
 	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	hint.add_theme_font_size_override("font_size", 11)
 	hint.modulate = Color(0.58, 0.52, 0.52, 0.55)
-	hint.text = "T Chat   ·   / Command   ·   Esc Pause"
+	hint.text = "T Chat   ·   / Command   ·   B Sector   ·   Esc Pause"
 	hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(hint)
+
+	# Contextual supply crate prompt below crosshair
+	_crate_prompt = Label.new()
+	_crate_prompt.visible = false
+	_crate_prompt.anchor_left = 0.5
+	_crate_prompt.anchor_right = 0.5
+	_crate_prompt.anchor_top = 0.5
+	_crate_prompt.anchor_bottom = 0.5
+	_crate_prompt.offset_left = -180.0
+	_crate_prompt.offset_right = 180.0
+	_crate_prompt.offset_top = 80.0
+	_crate_prompt.offset_bottom = 104.0
+	_crate_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_crate_prompt.add_theme_font_size_override("font_size", 13)
+	_crate_prompt.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.95))
+	_crate_prompt.add_theme_constant_override("shadow_offset_y", 1)
+	_crate_prompt.modulate = Color(1.0, 0.84, 0.48, 0.96)
+	_crate_prompt.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_crate_prompt)
 
 	# Downed indicator centered below crosshair
 	_downed_label = Label.new()
@@ -532,6 +612,8 @@ func _build_pause_controls() -> VBoxContainer:
 		["Radio Chat", "T"],
 		["Commands", "/"],
 		["Autocomplete", "Tab"],
+		["Claim Crate", "E"],
+		["Sector Terminal", "B"],
 		["Mouse Lock Toggle", "F2"],
 		["Pause", "Esc"],
 	]:
@@ -669,6 +751,9 @@ func _style_ghost_btn(btn: Button) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event.is_action_pressed("toggle_menu"):
+		var term := get_parent().get_node_or_null("SectorTerminal")
+		if term != null and bool(term.get("is_open")):
+			return
 		if _pause_open and _pause_view != PauseView.ROOT:
 			_show_pause_view(PauseView.ROOT)
 		else:
@@ -724,6 +809,14 @@ func _process(delta: float) -> void:
 			_alert_label.text = ""
 			_alert_label.modulate.a = 0.0
 
+	if _toast_timer > 0.0:
+		_toast_timer -= delta
+		var t_alpha: float = clampf(minf(1.0, _toast_timer * 1.1), 0.0, 0.96)
+		_toast_label.modulate = Color(_toast_color.r, _toast_color.g, _toast_color.b, t_alpha)
+		if _toast_timer <= 0.0:
+			_toast_label.text = ""
+			_toast_label.modulate.a = 0.0
+
 	var low_hp: float = clampf((1.0 - _hp_ratio) * 0.75, 0.0, 0.75)
 	var prox: float = clampf(1.0 - (_nearest_zombie / 14.0), 0.0, 0.40)
 	var inter: float = clampf(maxf(_interference_pulse * 0.75, _damage_pulse * 0.35), 0.0, 0.85)
@@ -751,6 +844,18 @@ func _on_snapshot(snap: Dictionary) -> void:
 
 	_players_label.text = "%d player" % _last_alive_players if _last_alive_players == 1 else "%d players" % _last_alive_players
 
+	var meta_parts: Array[String] = []
+	if bool(snap.get("safe_zone", false)):
+		meta_parts.append("SAFE ZONE")
+	var ev: Variant = snap.get("active_event", null)
+	if ev is Dictionary and String(ev.get("codename", "")) != "":
+		meta_parts.append(String(ev.get("codename", "")).to_upper())
+	var muts: Variant = snap.get("active_mutations", [])
+	if muts is Array and not muts.is_empty():
+		meta_parts.append("MUTATIONS: %s" % ", ".join(PackedStringArray(muts)))
+	_event_label.visible = not meta_parts.is_empty()
+	_event_label.text = "  ·  ".join(meta_parts)
+
 	for p in snap.get("players", []):
 		if p is Dictionary and String(p.get("account_id", "")) == ZServerClient.account_id:
 			var hp: float = maxf(0.0, float(p.get("hp", 100.0)))
@@ -767,11 +872,51 @@ func _on_snapshot(snap: Dictionary) -> void:
 	if _pause_open and _pause_view == PauseView.SETTINGS:
 		_refresh_diagnostics()
 
-func _on_combat_result(hit: Dictionary, _xp: Variant) -> void:
+func _show_toast(msg: String, col: Color, dur: float = 3.8) -> void:
+	_toast_label.text = msg
+	_toast_color = col
+	_toast_timer = dur
+
+func _on_combat_result(hit: Dictionary, xp: Variant) -> void:
 	if String(hit.get("shooter_id", "")) != ZServerClient.account_id:
 		return
 	_hit_flash = 1.0
 	_hit_headshot = bool(hit.get("headshot", false))
+	if xp is Dictionary:
+		var gained: int = int(xp.get("granted_xp", 0))
+		var leveled: bool = bool(xp.get("leveled_up", false))
+		if leveled:
+			_show_toast("LEVEL %d REACHED  (+%d XP)" % [int(xp.get("new_level", 1)), gained], COL_HEADSHOT, 4.5)
+		elif gained > 0:
+			_show_toast("+%d XP" % gained, COL_TEXT, 2.2)
+
+func _on_wallet_updated(banked: int, carried: int, _db: int, _dc: int, _reason: String) -> void:
+	if _cash_label != null:
+		_cash_label.text = "$%d carried · $%d bank" % [carried, banked]
+
+func _on_loot_dropped(_item_id: String, display_name: String, qty: int, cash: int, bag_full: bool) -> void:
+	if bag_full:
+		_show_toast("BAG FULL — missed %dx %s" % [qty, display_name], COL_RED_BRIGHT, 4.5)
+	else:
+		var extra: String = "  +$%d" % cash if cash > 0 else ""
+		_show_toast("+%dx %s%s" % [qty, display_name, extra], COL_HEADSHOT, 4.0)
+
+func _on_death_summary(_mode: String, carried_lost: int, repair_fee: int, _items: Array, dur_lost: int) -> void:
+	var note: String = "DOWNED · -$%d carried · -%d dur" % [carried_lost, dur_lost]
+	if repair_fee > 0:
+		note = "DOWNED · -$%d repair · -%d dur" % [repair_fee, dur_lost]
+	_show_toast(note, COL_RED_BRIGHT, 5.5)
+
+func _on_crate_claimed(cid: int, cash: int, item_id: Variant, qty: int) -> void:
+	var extra: String = " · +%dx %s" % [qty, String(item_id)] if item_id != null and String(item_id) != "" else ""
+	_show_toast("CRATE #%d: +$%d%s" % [cid, cash, extra], COL_HEADSHOT, 4.5)
+
+func _on_nearest_crate_changed(info: Dictionary) -> void:
+	if info.is_empty():
+		_crate_prompt.visible = false
+	else:
+		_crate_prompt.visible = true
+		_crate_prompt.text = "[E] CLAIM SUPPLY CRATE #%d · T%d" % [int(info.get("crate_id", 0)), int(info.get("tier", 1))]
 
 func _on_damaged(_new_hp: float, _max_hp: float, _delta: float) -> void:
 	_damage_pulse = 0.88
@@ -787,9 +932,12 @@ func _on_rtt_updated(ms: int) -> void:
 
 func _on_weapon_changed(weapon_id: String) -> void:
 	var w: Dictionary = ZServerCatalog.get_weapon(weapon_id)
+	var unlocked: bool = ZServerCatalog.is_weapon_unlocked(weapon_id, ZServerClient.get_player_level(), ZServerClient.get_unlocked_weapons())
 	_weapon_label.text = String(w.get("short", weapon_id))
+	_weapon_label.modulate = COL_TEXT if unlocked else COL_MUTED
 	var idx: int = ZServerCatalog.WEAPON_ORDER.find(weapon_id)
-	_weapon_slot_label.text = "%d / %d" % [idx + 1, ZServerCatalog.WEAPON_ORDER.size()] if idx >= 0 else ""
+	var slot_txt: String = "%d / %d" % [idx + 1, ZServerCatalog.WEAPON_ORDER.size()] if idx >= 0 else ""
+	_weapon_slot_label.text = slot_txt if unlocked else "%s · LVL %d" % [slot_txt, int(w.get("unlock_level", 1))]
 
 func _on_hive_alert(wave: int, event_name: Variant, warnings: Array) -> void:
 	var parts: Array[String] = []

@@ -73,6 +73,9 @@ func _ready() -> void:
 	GameEventBus.command_result_received.connect(_on_command_result)
 	GameEventBus.autocomplete_received.connect(_on_autocomplete)
 	GameEventBus.server_error_received.connect(_on_error)
+	GameEventBus.loot_dropped.connect(_on_loot_dropped)
+	GameEventBus.death_summary_received.connect(_on_death_summary)
+	GameEventBus.crate_claimed.connect(_on_crate_claimed)
 	_push_entry(
 		ChannelFilter.CMD,
 		"[color=%s]COMMS ONLINE — T to talk · / for commands · Tab cycles.[/color]" % HEX_SYSTEM,
@@ -243,6 +246,9 @@ func _input(event: InputEvent) -> void:
 		return
 	var hud := get_parent().get_node_or_null("GameHUD")
 	if hud != null and hud.has_method("is_pause_open") and bool(hud.call("is_pause_open")):
+		return
+	var term := get_parent().get_node_or_null("SectorTerminal")
+	if term != null and bool(term.get("is_open")):
 		return
 	if event.is_action_pressed("chat_open"):
 		_open_chat("")
@@ -476,6 +482,24 @@ func _on_command_result(output: Dictionary) -> void:
 func _on_error(msg: String) -> void:
 	_glitch_timer = maxf(_glitch_timer, 0.42)
 	_push_entry(ChannelFilter.CMD, "%s[color=%s]Error · %s[/color]" % [_stamp(), HEX_ERROR, _esc(msg)], true)
+
+func _on_loot_dropped(_item_id: String, display_name: String, qty: int, cash: int, bag_full: bool) -> void:
+	if bag_full:
+		_push_entry(ChannelFilter.ALERTS, "%s[color=%s]BAG FULL · Missed %dx %s[/color]" % [_stamp(), HEX_ERROR, qty, _esc(display_name)], true)
+	else:
+		var extra: String = " (+$%d)" % cash if cash > 0 else ""
+		_push_entry(ChannelFilter.ALERTS, "%s[color=%s]LOOT · +%dx %s%s[/color]" % [_stamp(), HEX_CMD_DRY, qty, _esc(display_name), extra], false)
+
+func _on_crate_claimed(cid: int, cash: int, item_id: Variant, qty: int) -> void:
+	var extra: String = " · +%dx %s" % [qty, _esc(String(item_id))] if item_id != null and String(item_id) != "" else ""
+	_push_entry(ChannelFilter.ALERTS, "%s[color=%s]CRATE #%d · +$%d%s[/color]" % [_stamp(), HEX_CMD_DRY, cid, cash, extra], false)
+
+func _on_death_summary(_mode: String, carried_lost: int, repair_fee: int, _items: Array, dur_lost: int) -> void:
+	_glitch_timer = maxf(_glitch_timer, 0.70)
+	var line: String = "DOWNED · -$%d carried · -%d durability" % [carried_lost, dur_lost]
+	if repair_fee > 0:
+		line = "DOWNED · -$%d repair · -%d durability" % [repair_fee, dur_lost]
+	_push_entry(ChannelFilter.ALERTS, "%s[color=%s]%s[/color]" % [_stamp(), HEX_HIVE, line], true)
 
 func _push_entry(channel: ChannelFilter, bbcode: String, _urgent: bool) -> void:
 	_entries.append({"ch": channel, "bbcode": bbcode})

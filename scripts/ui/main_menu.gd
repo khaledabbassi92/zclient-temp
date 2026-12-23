@@ -610,6 +610,8 @@ func _populate_bindings(parent: VBoxContainer) -> void:
 		["Command Prompt", "/"],
 		["Autocomplete", "Tab"],
 		["Chat History", "Up / Down"],
+		["Claim Supply Crate", "E"],
+		["Sector Terminal", "B"],
 		["Pause Menu", "Esc"],
 		["Mouse Lock Toggle", "F2"],
 	]

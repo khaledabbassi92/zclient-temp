@@ -47,6 +47,8 @@ func _register_input_actions() -> void:
 	_ensure_key_action("jump", [KEY_SPACE])
 	_ensure_key_action("chat_open", [KEY_T])
 	_ensure_key_action("command_open", [KEY_SLASH])
+	_ensure_key_action("interact_crate", [KEY_E])
+	_ensure_key_action("toggle_sector", [KEY_B])
 	_ensure_key_action("toggle_menu", [KEY_ESCAPE])
 	_ensure_key_action("weapon_1", [KEY_1])
 	_ensure_key_action("weapon_2", [KEY_2])

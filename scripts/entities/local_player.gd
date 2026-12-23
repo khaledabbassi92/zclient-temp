@@ -14,6 +14,7 @@ var is_alive: bool = true
 var input_blocked: bool = false
 var _chat_blocked: bool = false
 var _pause_blocked: bool = false
+var _terminal_blocked: bool = false
 var _move_speed_mult: float = 1.0
 var _server_weapon_synced: bool = false
 
@@ -40,6 +41,7 @@ func _ready() -> void:
 		vp.physics_object_picking = false
 	_build_rig()
 	GameEventBus.chat_focus_changed.connect(_on_chat_focus_changed)
+	GameEventBus.terminal_focus_changed.connect(_on_terminal_focus_changed)
 	GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
 	# Defer mouse capture until the scene transition settles
 	call_deferred("_sync_input_lock")
@@ -96,12 +98,16 @@ func _on_chat_focus_changed(is_open: bool) -> void:
 	_chat_blocked = is_open
 	_sync_input_lock()
 
+func _on_terminal_focus_changed(is_open: bool) -> void:
+	_terminal_blocked = is_open
+	_sync_input_lock()
+
 func set_pause_blocked(paused: bool) -> void:
 	_pause_blocked = paused
 	_sync_input_lock()
 
 func _sync_input_lock() -> void:
-	input_blocked = _chat_blocked or _pause_blocked
+	input_blocked = _chat_blocked or _pause_blocked or _terminal_blocked
 	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if input_blocked else Input.MOUSE_MODE_CAPTURED
 
 func set_alive_state(alive: bool) -> void:
@@ -148,6 +154,10 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_F2:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED else Input.MOUSE_MODE_CAPTURED
+			return
+		if is_alive and event.is_action_pressed("interact_crate"):
+			if WorldSyncManager.claim_nearest_crate():
+				get_viewport().set_input_as_handled()
 			return
 		for i in range(ZServerCatalog.WEAPON_ORDER.size()):
 			if event.is_action_pressed("weapon_%d" % (i + 1)):

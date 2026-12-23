@@ -1,6 +1,7 @@
 extends Node
-## Native Godot 4.3 WebSocket + HTTP client wired to khaledabbassi92/ZServer-Engine.
-## Implements exact PROTOCOL_VERSION = 1 JSON messages with zero extra framing overhead.
+## Native Godot 4 WebSocket + HTTP client wired to khaledabbassi92/ZServer-Engine.
+## Implements PROTOCOL_VERSION = 1 JSON messages, supply crate claiming,
+## wallet/loot/death/crate events, and authenticated sector economy REST APIs.
 
 enum ConnState { DISCONNECTED, CONNECTING, AUTHENTICATING, CONNECTED, RECONNECTING }
 
@@ -13,6 +14,17 @@ var current_server_id: String = ""
 var tick_rate_hz: int = 20
 var last_rtt_ms: int = 0
 
+# Cached sector & economy state hydrated from WS + REST
+var banked_cash: int = 0
+var carried_cash: int = 0
+var stash_slots: int = 32
+var bag_count: int = 0
+var stash_count: int = 0
+var current_sector: Dictionary = {}
+var owned_items: Array = []
+var trade_offers: Array = []
+var market_listings: Array = []
+
 var _socket: WebSocketPeer = WebSocketPeer.new()
 var _crypto: Crypto = Crypto.new()
 var _seq: int = 0
@@ -22,14 +34,25 @@ var _reconnect_attempts: int = 0
 var _initial_connect_attempts: int = 0
 var _has_connected_once: bool = false
 var _manual_disconnect: bool = false
+
 var _http_health: HTTPRequest
 var _http_servers: HTTPRequest
 var _http_auth: HTTPRequest
+var _http_catalog: HTTPRequest
+var _http_wallet: HTTPRequest
+var _http_items: HTTPRequest
+var _http_trades: HTTPRequest
+var _http_market: HTTPRequest
 
 func _ready() -> void:
 	_http_health = _make_http("HttpHealth", _on_health_done)
 	_http_servers = _make_http("HttpServers", _on_servers_done)
 	_http_auth = _make_http("HttpAuth", _on_auth_http_done)
+	_http_catalog = _make_http("HttpCatalog", _on_catalog_done)
+	_http_wallet = _make_http("HttpWallet", _on_wallet_done)
+	_http_items = _make_http("HttpItems", _on_items_done)
+	_http_trades = _make_http("HttpTrades", _on_trades_done)
+	_http_market = _make_http("HttpMarket", _on_market_done)
 	set_process(true)
 
 func _make_http(node_name: String, cb: Callable) -> HTTPRequest:
@@ -40,7 +63,12 @@ func _make_http(node_name: String, cb: Callable) -> HTTPRequest:
 	req.request_completed.connect(cb)
 	return req
 
-# --- HTTP Discovery & Auth ---
+func _auth_headers() -> PackedStringArray:
+	if token == "":
+		return PackedStringArray()
+	return PackedStringArray(["Authorization: Bearer " + token])
+
+# --- HTTP Discovery, Auth & Sector Economy ---
 
 func check_health() -> void:
 	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/health"
@@ -53,6 +81,44 @@ func fetch_servers() -> void:
 	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/api/v1/servers"
 	_http_servers.cancel_request()
 	_http_servers.request(url)
+
+func fetch_catalog() -> void:
+	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/api/v1/catalog"
+	_http_catalog.cancel_request()
+	_http_catalog.request(url)
+
+func fetch_wallet() -> void:
+	if token == "":
+		return
+	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/api/v1/me/wallet"
+	_http_wallet.cancel_request()
+	_http_wallet.request(url, _auth_headers())
+
+func fetch_items() -> void:
+	if token == "":
+		return
+	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/api/v1/me/items"
+	_http_items.cancel_request()
+	_http_items.request(url, _auth_headers())
+
+func fetch_trades() -> void:
+	if token == "":
+		return
+	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/api/v1/me/trades"
+	_http_trades.cancel_request()
+	_http_trades.request(url, _auth_headers())
+
+func fetch_market() -> void:
+	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/api/v1/market"
+	_http_market.cancel_request()
+	_http_market.request(url)
+
+func refresh_sector_state() -> void:
+	fetch_catalog()
+	fetch_wallet()
+	fetch_items()
+	fetch_trades()
+	fetch_market()
 
 func register_account(user: String, password: String) -> void:
 	_post_auth("/api/v1/auth/register", user, password)
@@ -92,6 +158,55 @@ func _on_servers_done(result: int, code: int, _headers: PackedStringArray, body:
 		GameEventBus.servers_listed.emit(parsed["servers"])
 	else:
 		GameEventBus.servers_listed.emit([])
+
+func _on_catalog_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary:
+		ZServerCatalog.sync_from_server(parsed)
+		GameEventBus.sector_data_updated.emit("catalog", parsed)
+
+func _on_wallet_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary:
+		if parsed.get("wallet") is Dictionary:
+			var w: Dictionary = parsed["wallet"]
+			banked_cash = int(w.get("banked_cash", banked_cash))
+			carried_cash = int(w.get("carried_cash", carried_cash))
+			stash_slots = int(w.get("stash_slots", stash_slots))
+		bag_count = int(parsed.get("bag_count", bag_count))
+		stash_count = int(parsed.get("stash_count", stash_count))
+		if parsed.get("sector") is Dictionary:
+			current_sector = parsed["sector"]
+		GameEventBus.sector_data_updated.emit("wallet", parsed)
+		GameEventBus.wallet_updated.emit(banked_cash, carried_cash, 0, 0, "sync")
+
+func _on_items_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and parsed.get("items") is Array:
+		owned_items = parsed["items"]
+		GameEventBus.sector_data_updated.emit("items", parsed)
+
+func _on_trades_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and parsed.get("trades") is Array:
+		trade_offers = parsed["trades"]
+		GameEventBus.sector_data_updated.emit("trades", parsed)
+
+func _on_market_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and parsed.get("listings") is Array:
+		market_listings = parsed["listings"]
+		GameEventBus.sector_data_updated.emit("market", parsed)
 
 func _on_auth_http_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	var text: String = body.get_string_from_utf8()
@@ -151,10 +266,30 @@ func disconnect_ws(clear_session: bool = false) -> void:
 		username = ""
 		current_server_id = ""
 		last_rtt_ms = 0
+		banked_cash = 0
+		carried_cash = 0
+		bag_count = 0
+		stash_count = 0
+		current_sector = {}
+		owned_items.clear()
+		trade_offers.clear()
+		market_listings.clear()
 	_set_state(ConnState.DISCONNECTED, "Disconnected")
 
 func is_ready_for_gameplay() -> bool:
 	return state == ConnState.CONNECTED and _socket.get_ready_state() == WebSocketPeer.STATE_OPEN
+
+func get_player_level() -> int:
+	var prog: Variant = player_card.get("progression", {})
+	if prog is Dictionary and prog.get("stats") is Dictionary:
+		return maxi(1, int(prog["stats"].get("level", 1)))
+	return 1
+
+func get_unlocked_weapons() -> Array:
+	var inv: Variant = player_card.get("inventory", {})
+	if inv is Dictionary and inv.get("unlocked_weapons") is Array:
+		return inv["unlocked_weapons"]
+	return []
 
 func _process(delta: float) -> void:
 	if _reconnect_timer > 0.0:
@@ -180,7 +315,6 @@ func _process(delta: float) -> void:
 		while _socket.get_available_packet_count() > 0:
 			var pkt: PackedByteArray = _socket.get_packet()
 			_handle_packet(pkt.get_string_from_utf8())
-		# Lightweight RTT ping every 2.5 seconds
 		if state == ConnState.CONNECTED:
 			_ping_timer += delta
 			if _ping_timer >= 2.5:
@@ -242,6 +376,12 @@ func send_fire_intent(weapon_id: String, aim_dir: Vector3, target_entity_id: int
 		"seq": _seq,
 		"nonce": nonce,
 	})
+
+func claim_crate(crate_id: int) -> void:
+	if not is_ready_for_gameplay():
+		GameEventBus.server_error_received.emit("Not connected to ZServer.")
+		return
+	_send_json({"type": "claim_crate", "crate_id": crate_id})
 
 func send_chat(message: String) -> void:
 	var trimmed: String = message.strip_edges()
@@ -306,11 +446,55 @@ func _handle_packet(raw: String) -> void:
 			current_server_id = String(msg.get("server_id", ""))
 			tick_rate_hz = int(msg.get("tick_rate_hz", 20))
 			_set_state(ConnState.CONNECTED, "Linked to %s (%d Hz)" % [current_server_id, tick_rate_hz])
+			refresh_sector_state()
 			GameEventBus.auth_succeeded.emit(player_card, current_server_id, tick_rate_hz, bool(msg.get("resumed_session", false)))
 		"world_snapshot":
 			GameEventBus.world_snapshot_received.emit(msg)
 		"combat_result":
-			GameEventBus.combat_result_received.emit(msg.get("hit", {}), msg.get("xp", null))
+			var xp_v: Variant = msg.get("xp", null)
+			if xp_v is Dictionary and player_card.get("progression") is Dictionary and player_card["progression"].get("stats") is Dictionary:
+				player_card["progression"]["stats"]["level"] = int(xp_v.get("new_level", get_player_level()))
+				player_card["progression"]["stats"]["total_xp"] = int(xp_v.get("new_total_xp", player_card["progression"]["stats"].get("total_xp", 0)))
+			GameEventBus.combat_result_received.emit(msg.get("hit", {}), xp_v)
+		"wallet_update":
+			banked_cash = int(msg.get("banked_cash", banked_cash))
+			carried_cash = int(msg.get("carried_cash", carried_cash))
+			GameEventBus.wallet_updated.emit(
+				banked_cash,
+				carried_cash,
+				int(msg.get("delta_banked", 0)),
+				int(msg.get("delta_carried", 0)),
+				String(msg.get("reason", ""))
+			)
+		"loot_drop":
+			GameEventBus.loot_dropped.emit(
+				String(msg.get("item_id", "")),
+				String(msg.get("display_name", "")),
+				int(msg.get("quantity", 1)),
+				int(msg.get("cash_awarded", 0)),
+				bool(msg.get("bag_full", false))
+			)
+			fetch_items()
+			fetch_wallet()
+		"death_summary":
+			GameEventBus.death_summary_received.emit(
+				String(msg.get("mode", "")),
+				int(msg.get("carried_cash_lost", 0)),
+				int(msg.get("repair_fee", 0)),
+				msg.get("bag_items_lost", []),
+				int(msg.get("durability_lost", 0))
+			)
+			fetch_items()
+			fetch_wallet()
+		"crate_claimed":
+			GameEventBus.crate_claimed.emit(
+				int(msg.get("crate_id", 0)),
+				int(msg.get("cash_awarded", 0)),
+				msg.get("item_id", null),
+				int(msg.get("quantity", 0))
+			)
+			fetch_items()
+			fetch_wallet()
 		"chat_broadcast":
 			GameEventBus.chat_received.emit(
 				String(msg.get("sender_name", "unknown")),

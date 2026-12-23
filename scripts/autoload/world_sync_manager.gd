@@ -1,6 +1,6 @@
 extends Node
-## Zero-overhead entity pool & drift-snap synchronizer.
-## Designed to avoid heavy buffering or rollback overhead at 20 Hz server ticks.
+## Zero-overhead entity pool & drift-snap synchronizer for ZServer-Engine 20 Hz ticks.
+## Syncs local player, remote operators, infected entities, and live supply crates.
 
 const REMOTE_PLAYER_SCENE: PackedScene = preload("res://scenes/entities/remote_player.tscn")
 const ZOMBIE_SCENE: PackedScene = preload("res://scenes/entities/zombie_entity.tscn")
@@ -10,9 +10,11 @@ var local_player: CharacterBody3D = null
 
 var _remote_players: Dictionary = {} # account_id -> RemotePlayer
 var _zombies: Dictionary = {}        # entity_id (int) -> ZombieEntity
+var _crates: Dictionary = {}         # crate_id (int) -> SupplyCrateEntity
 var _last_local_hp: float = 100.0
 var _latest_phase: String = "lobby"
 var _latest_snapshot: Dictionary = {}
+var _nearest_crate: Dictionary = {}
 
 func _ready() -> void:
 	GameEventBus.world_snapshot_received.connect(_on_world_snapshot)
@@ -30,14 +32,32 @@ func clear_entities() -> void:
 	for z in _zombies.values():
 		if is_instance_valid(z):
 			z.queue_free()
+	for c in _crates.values():
+		if is_instance_valid(c):
+			c.queue_free()
 	_remote_players.clear()
 	_zombies.clear()
+	_crates.clear()
 	_last_local_hp = 100.0
 	_latest_phase = "lobby"
 	_latest_snapshot = {}
+	_nearest_crate = {}
+	GameEventBus.nearest_crate_changed.emit({})
 
 func get_latest_snapshot() -> Dictionary:
 	return _latest_snapshot
+
+func get_nearest_crate() -> Dictionary:
+	return _nearest_crate
+
+func claim_nearest_crate() -> bool:
+	if _nearest_crate.is_empty():
+		return false
+	var cid: int = int(_nearest_crate.get("crate_id", -1))
+	if cid < 0:
+		return false
+	ZServerClient.claim_crate(cid)
+	return true
 
 func _on_world_snapshot(snap: Dictionary) -> void:
 	if entities_root == null:
@@ -63,7 +83,6 @@ func _on_world_snapshot(snap: Dictionary) -> void:
 		else:
 			_sync_remote_player(pid, p)
 
-	# Remove disconnected remote players
 	var remove_pids: Array[String] = []
 	for pid in _remote_players.keys():
 		if not seen_players.has(pid):
@@ -94,7 +113,6 @@ func _on_world_snapshot(snap: Dictionary) -> void:
 			if d < nearest_dist:
 				nearest_dist = d
 
-	# Remove dead/despawned zombies
 	var remove_zids: Array[int] = []
 	for zid in _zombies.keys():
 		if not seen_zombies.has(zid):
@@ -104,6 +122,47 @@ func _on_world_snapshot(snap: Dictionary) -> void:
 		if is_instance_valid(znode):
 			znode.queue_free()
 		_zombies.erase(zid)
+
+	# Sync live supply crates (server enforces <= 12.0m claim radius)
+	var crates_raw: Variant = snap.get("supply_crates", [])
+	var seen_crates: Dictionary = {}
+	var best_crate: Dictionary = {}
+	var best_crate_dist: float = 12.01
+	if crates_raw is Array:
+		for c_var in crates_raw:
+			if not (c_var is Dictionary):
+				continue
+			var c: Dictionary = c_var
+			var cid: int = int(c.get("crate_id", -1))
+			if cid < 0:
+				continue
+			seen_crates[cid] = true
+			var cnode: SupplyCrateEntity = _sync_crate(cid, c)
+			var cdist: float = cnode.global_position.distance_to(local_pos)
+			if cdist <= best_crate_dist:
+				best_crate_dist = cdist
+				best_crate = {
+					"crate_id": cid,
+					"tier": int(c.get("tier", 1)),
+					"dist": cdist,
+				}
+
+	var remove_cids: Array[int] = []
+	for cid in _crates.keys():
+		if not seen_crates.has(cid):
+			remove_cids.append(cid)
+	for cid in remove_cids:
+		var cnode: Node = _crates[cid]
+		if is_instance_valid(cnode):
+			cnode.queue_free()
+		_crates.erase(cid)
+
+	if int(best_crate.get("crate_id", -1)) != int(_nearest_crate.get("crate_id", -1)):
+		_nearest_crate = best_crate
+		GameEventBus.nearest_crate_changed.emit(_nearest_crate)
+	elif not best_crate.is_empty():
+		_nearest_crate = best_crate
+		GameEventBus.nearest_crate_changed.emit(_nearest_crate)
 
 	GameEventBus.threat_proximity_changed.emit(nearest_dist, hp_ratio, _latest_phase)
 
@@ -116,7 +175,6 @@ func _sync_local_player(p: Dictionary) -> float:
 
 	if is_instance_valid(local_player):
 		var server_pos := _dict_to_vec3(p.get("position", {}))
-		# Lightweight drift-snap: keep local input instant, correct only on large divergence
 		var drift: float = local_player.global_position.distance_to(server_pos)
 		if drift > AppConfig.drift_snap_threshold:
 			local_player.global_position = server_pos
@@ -151,6 +209,18 @@ func _sync_zombie(zid: int, z: Dictionary) -> Node3D:
 		_zombies[zid] = node
 	if node.has_method("apply_snapshot"):
 		node.call("apply_snapshot", z, AppConfig.remote_blend_factor)
+	return node
+
+func _sync_crate(cid: int, c: Dictionary) -> SupplyCrateEntity:
+	var node: SupplyCrateEntity
+	if _crates.has(cid) and is_instance_valid(_crates[cid]):
+		node = _crates[cid]
+	else:
+		node = SupplyCrateEntity.new()
+		node.name = "SupplyCrate_%d" % cid
+		entities_root.add_child(node)
+		_crates[cid] = node
+	node.apply_snapshot(c)
 	return node
 
 func _on_combat_result(hit: Dictionary, _xp: Variant) -> void:
