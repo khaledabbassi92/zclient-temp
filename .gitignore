@@ -1,8 +1,14 @@
-node_modules/
-build/
-dist/
-coverage/
-.DS_Store
+# Godot 4+ cache and generated files
+.godot/
+*.translation
+*.tmp
+
+# Export / local editor files
+export_presets.cfg
+.import/
+
+# OS / environment
+.env
 *.log
-.env*
-!.env.example
+.DS_Store
+Thumbs.db
