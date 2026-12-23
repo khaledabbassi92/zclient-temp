@@ -43,7 +43,7 @@ var _log: RichTextLabel
 var _suggest_label: Label
 var _input_row: HBoxContainer
 var _mode_label: Label
-var _input: LineEdit
+var _input_edit: LineEdit
 var _hint_label: Label
 var _hairline: ColorRect
 
@@ -190,10 +190,10 @@ func _build_ui() -> void:
 	_mode_label.modulate = COL_RED_ACTIVE
 	_input_row.add_child(_mode_label)
 
-	_input = LineEdit.new()
-	_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_input.custom_minimum_size = Vector2(0, 30)
-	_input.placeholder_text = "Type message or /command"
+	_input_edit = LineEdit.new()
+	_input_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_input_edit.custom_minimum_size = Vector2(0, 30)
+	_input_edit.placeholder_text = "Type message or /command"
 	var in_style := StyleBoxFlat.new()
 	in_style.bg_color = COL_INPUT_BG
 	in_style.border_color = COL_BORDER_OPEN
@@ -201,15 +201,15 @@ func _build_ui() -> void:
 	in_style.set_corner_radius_all(2)
 	in_style.content_margin_left = 8
 	in_style.content_margin_right = 8
-	_input.add_theme_stylebox_override("normal", in_style)
-	_input.add_theme_stylebox_override("focus", in_style)
-	_input.add_theme_color_override("font_color", COL_TEXT)
-	_input.add_theme_color_override("font_placeholder_color", Color(0.50, 0.42, 0.42, 0.9))
-	_input.add_theme_font_size_override("font_size", 12)
-	_input.text_submitted.connect(_on_submit)
-	_input.text_changed.connect(_on_input_changed)
-	_input.gui_input.connect(_on_input_key)
-	_input_row.add_child(_input)
+	_input_edit.add_theme_stylebox_override("normal", in_style)
+	_input_edit.add_theme_stylebox_override("focus", in_style)
+	_input_edit.add_theme_color_override("font_color", COL_TEXT)
+	_input_edit.add_theme_color_override("font_placeholder_color", Color(0.50, 0.42, 0.42, 0.9))
+	_input_edit.add_theme_font_size_override("font_size", 12)
+	_input_edit.text_submitted.connect(_on_submit)
+	_input_edit.text_changed.connect(_on_input_changed)
+	_input_edit.gui_input.connect(_on_input_key)
+	_input_row.add_child(_input_edit)
 
 	_update_channel_styles()
 
@@ -261,10 +261,10 @@ func _open_chat(prefill: String) -> void:
 	_input_row.visible = true
 	_log.scroll_active = true
 	_clear_suggestions()
-	_input.text = prefill
+	_input_edit.text = prefill
 	_update_mode_indicator(prefill)
-	_input.caret_column = prefill.length()
-	_input.grab_focus()
+	_input_edit.caret_column = prefill.length()
+	_input_edit.grab_focus()
 	_unread[_active_filter] = 0
 	_update_channel_styles()
 	GameEventBus.chat_focus_changed.emit(true)
@@ -279,7 +279,7 @@ func _close_chat() -> void:
 	_input_row.visible = false
 	_log.scroll_active = false
 	_clear_suggestions()
-	_input.release_focus()
+	_input_edit.release_focus()
 	GameEventBus.chat_focus_changed.emit(false)
 
 func _set_filter(ch: ChannelFilter) -> void:
@@ -293,7 +293,7 @@ func _set_filter(ch: ChannelFilter) -> void:
 	_update_channel_styles()
 	_rebuild_log()
 	if is_open:
-		_input.grab_focus()
+		_input_edit.grab_focus()
 
 func _update_channel_styles() -> void:
 	for key in _channel_buttons.keys():
@@ -337,7 +337,7 @@ func _on_input_key(event: InputEvent) -> void:
 			_close_chat()
 			get_viewport().set_input_as_handled()
 		KEY_TAB:
-			var txt: String = _input.text
+			var txt: String = _input_edit.text
 			if txt.begins_with("/"):
 				if not _suggestions.is_empty() and (_suggest_prefix == txt or _suggestions.has(txt)):
 					_suggest_idx = (_suggest_idx + 1) % _suggestions.size()
@@ -349,19 +349,19 @@ func _on_input_key(event: InputEvent) -> void:
 		KEY_UP:
 			if not _history.is_empty():
 				_history_idx = clampi(_history_idx + 1, 0, _history.size() - 1)
-				_input.text = _history[_history_idx]
-				_input.caret_column = _input.text.length()
-				_update_mode_indicator(_input.text)
+				_input_edit.text = _history[_history_idx]
+				_input_edit.caret_column = _input_edit.text.length()
+				_update_mode_indicator(_input_edit.text)
 			get_viewport().set_input_as_handled()
 		KEY_DOWN:
 			if _history_idx > 0:
 				_history_idx -= 1
-				_input.text = _history[_history_idx]
-				_input.caret_column = _input.text.length()
+				_input_edit.text = _history[_history_idx]
+				_input_edit.caret_column = _input_edit.text.length()
 			else:
 				_history_idx = -1
-				_input.text = ""
-			_update_mode_indicator(_input.text)
+				_input_edit.text = ""
+			_update_mode_indicator(_input_edit.text)
 			get_viewport().set_input_as_handled()
 		KEY_PAGEUP:
 			_scroll_log(-90.0)
@@ -377,8 +377,8 @@ func _scroll_log(delta_y: float) -> void:
 
 func _apply_completion(value: String) -> void:
 	_applying_completion = true
-	_input.text = value
-	_input.caret_column = value.length()
+	_input_edit.text = value
+	_input_edit.caret_column = value.length()
 	_applying_completion = false
 	_update_mode_indicator(value)
 	_render_suggestions()
