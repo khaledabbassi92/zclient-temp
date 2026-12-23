@@ -1,0 +1,6 @@
+{
+  "name": "ZClient-System — Quarantine UI",
+  "description": "Refactored survival-horror UI preview and downloadable Godot 4 patch for ZClient-System featuring a single global ZSERVER menu, minimal horror HUD, categorized settings, compact radio chat, and simplified pause flow.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
