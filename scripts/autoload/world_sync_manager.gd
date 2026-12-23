@@ -122,6 +122,10 @@ func _sync_local_player(p: Dictionary) -> float:
 			local_player.global_position = server_pos
 		if local_player.has_method("set_alive_state"):
 			local_player.call("set_alive_state", bool(p.get("alive", true)))
+		if local_player.has_method("set_move_speed_multiplier"):
+			local_player.call("set_move_speed_multiplier", float(p.get("move_speed_multiplier", 1.0)))
+		if p.has("equipped_weapon") and local_player.has_method("apply_server_weapon"):
+			local_player.call("apply_server_weapon", String(p.get("equipped_weapon", "")))
 	return clampf(hp / max_hp, 0.0, 1.0)
 
 func _sync_remote_player(pid: String, p: Dictionary) -> void:

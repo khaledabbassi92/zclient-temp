@@ -19,6 +19,8 @@ var _seq: int = 0
 var _ping_timer: float = 0.0
 var _reconnect_timer: float = 0.0
 var _reconnect_attempts: int = 0
+var _initial_connect_attempts: int = 0
+var _has_connected_once: bool = false
 var _manual_disconnect: bool = false
 var _http_health: HTTPRequest
 var _http_servers: HTTPRequest
@@ -109,6 +111,9 @@ func _on_auth_http_done(result: int, code: int, _headers: PackedStringArray, bod
 			player_card = parsed["card"]
 			account_id = String(player_card.get("account_id", ""))
 			username = String(player_card.get("username", ""))
+		_has_connected_once = false
+		_initial_connect_attempts = 0
+		AppConfig.server_ws_url = AppConfig.derive_ws_url(AppConfig.server_http_url)
 		connect_ws()
 	else:
 		GameEventBus.auth_failed.emit("Unexpected auth response payload")
@@ -119,6 +124,8 @@ func connect_ws(override_url: String = "") -> void:
 	_manual_disconnect = false
 	if override_url != "":
 		AppConfig.server_ws_url = override_url
+	elif AppConfig.server_ws_url.strip_edges() == "":
+		AppConfig.server_ws_url = AppConfig.derive_ws_url(AppConfig.server_http_url)
 	if _socket.get_ready_state() == WebSocketPeer.STATE_OPEN or _socket.get_ready_state() == WebSocketPeer.STATE_CONNECTING:
 		_socket.close(1000, "reconnect")
 	_socket = WebSocketPeer.new()
@@ -129,12 +136,21 @@ func connect_ws(override_url: String = "") -> void:
 	if err != OK:
 		_schedule_reconnect("WS connect error %d" % err)
 
-func disconnect_ws() -> void:
+func disconnect_ws(clear_session: bool = false) -> void:
 	_manual_disconnect = true
 	_reconnect_timer = 0.0
 	_reconnect_attempts = 0
+	_initial_connect_attempts = 0
+	_has_connected_once = false
 	if _socket.get_ready_state() == WebSocketPeer.STATE_OPEN or _socket.get_ready_state() == WebSocketPeer.STATE_CONNECTING:
 		_socket.close(1000, "client_disconnect")
+	if clear_session:
+		token = ""
+		player_card = {}
+		account_id = ""
+		username = ""
+		current_server_id = ""
+		last_rtt_ms = 0
 	_set_state(ConnState.DISCONNECTED, "Disconnected")
 
 func is_ready_for_gameplay() -> bool:
@@ -180,6 +196,13 @@ func _schedule_reconnect(reason: String) -> void:
 	if _manual_disconnect or token == "":
 		_set_state(ConnState.DISCONNECTED, reason)
 		return
+	if not _has_connected_once:
+		_initial_connect_attempts += 1
+		if _initial_connect_attempts >= 2:
+			_manual_disconnect = true
+			_set_state(ConnState.DISCONNECTED, reason)
+			GameEventBus.auth_failed.emit("WebSocket handshake failed (%s). Check %s." % [reason, AppConfig.server_ws_url])
+			return
 	_reconnect_attempts += 1
 	var delay: float = minf(pow(1.6, float(_reconnect_attempts)), AppConfig.reconnect_max_backoff_secs)
 	_reconnect_timer = delay
@@ -227,20 +250,34 @@ func send_chat(message: String) -> void:
 	if trimmed.begins_with("/"):
 		send_command(trimmed)
 		return
+	if trimmed.length() > 280:
+		GameEventBus.server_error_received.emit("Chat message must be 280 characters or fewer.")
+		return
+	if not is_ready_for_gameplay():
+		GameEventBus.server_error_received.emit("Not connected to ZServer.")
+		return
 	_send_json({"type": "chat", "message": trimmed})
 
 func send_command(raw: String) -> void:
 	var trimmed: String = raw.strip_edges()
 	if trimmed.is_empty():
 		return
+	if not is_ready_for_gameplay():
+		GameEventBus.server_error_received.emit("Not connected to ZServer.")
+		return
 	if not trimmed.begins_with("/"):
 		trimmed = "/" + trimmed
 	_send_json({"type": "command", "raw": trimmed})
 
 func request_autocomplete(prefix: String) -> void:
+	if not is_ready_for_gameplay():
+		return
 	_send_json({"type": "autocomplete", "prefix": prefix})
 
 func request_transfer(target_server_id: String) -> void:
+	if not is_ready_for_gameplay():
+		GameEventBus.server_error_received.emit("Not connected to ZServer.")
+		return
 	_send_json({"type": "request_transfer", "target_server_id": target_server_id})
 
 func send_ping() -> void:
@@ -261,6 +298,8 @@ func _handle_packet(raw: String) -> void:
 	match msg_type:
 		"authenticated":
 			_reconnect_attempts = 0
+			_initial_connect_attempts = 0
+			_has_connected_once = true
 			player_card = msg.get("card", player_card)
 			account_id = String(player_card.get("account_id", account_id))
 			username = String(player_card.get("username", username))
@@ -292,21 +331,22 @@ func _handle_packet(raw: String) -> void:
 			var endpoint: String = String(msg.get("endpoint", "")).strip_edges()
 			var ticket: String = String(msg.get("ticket", ""))
 			GameEventBus.transfer_ticket_received.emit(target_id, endpoint, ticket)
-			if endpoint == "" or endpoint.begins_with("0.0.0.0") or endpoint.begins_with("[::]") or endpoint.begins_with("::"):
-				GameEventBus.server_error_received.emit("Transfer aborted: shard `%s` advertised unreachable endpoint `%s`." % [target_id, endpoint])
+			var has_scheme: bool = endpoint.begins_with("http://") or endpoint.begins_with("https://") or endpoint.begins_with("ws://") or endpoint.begins_with("wss://")
+			if endpoint == "" or not has_scheme or endpoint.contains("0.0.0.0") or endpoint.contains("[::]"):
+				GameEventBus.server_error_received.emit("Transfer aborted: shard `%s` advertised non-WebSocket endpoint `%s`." % [target_id, endpoint])
 			elif ticket != "":
 				connect_ws(AppConfig.derive_ws_url(endpoint))
 		"kicked":
 			_manual_disconnect = true
 			var reason: String = String(msg.get("reason", "Removed by server"))
-			disconnect_ws()
+			disconnect_ws(true)
 			GameEventBus.kicked.emit(reason)
 		"error":
 			var err_msg: String = String(msg.get("message", "Server error"))
 			GameEventBus.server_error_received.emit(err_msg)
 			if state == ConnState.CONNECTING or state == ConnState.AUTHENTICATING:
 				_manual_disconnect = true
-				disconnect_ws()
+				disconnect_ws(true)
 				GameEventBus.auth_failed.emit(err_msg)
 		"pong":
 			var sent_ms: int = int(msg.get("ts_ms", Time.get_ticks_msec()))

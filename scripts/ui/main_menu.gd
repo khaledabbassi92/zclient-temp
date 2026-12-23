@@ -6,7 +6,10 @@ extends Control
 enum MenuTab { PLAY, SERVERS, SETTINGS, CONTROLS }
 enum SettingsCategory { AUDIO, DISPLAY, CONTROLS, GAMEPLAY }
 
+const MIN_USERNAME_LEN: int = 3
+const MAX_USERNAME_LEN: int = 24
 const MIN_PASSWORD_LEN: int = 8
+const MAX_PASSWORD_LEN: int = 128
 const GLOBAL_SERVER_NAME: String = "ZSERVER"
 const AUDIO_BUSES: Array[String] = ["Master", "HorrorAmbience", "Heartbeat", "Weapons", "DiegeticSFX", "Comms"]
 
@@ -882,11 +885,31 @@ func _on_deploy_pressed() -> void:
 	var u: String = _user_input.text.strip_edges()
 	var p: String = _pass_input.text
 	if u.is_empty():
+		_status_label.modulate = COL_RED_TEXT
 		_status_label.text = "Enter a username."
 		HorrorAudio.play_cue("cmd_err", "Comms", -6.0, 0.02)
 		return
+	if _mode_register:
+		if u.length() < MIN_USERNAME_LEN or u.length() > MAX_USERNAME_LEN:
+			_status_label.modulate = COL_RED_TEXT
+			_status_label.text = "Username must be %d–%d characters." % [MIN_USERNAME_LEN, MAX_USERNAME_LEN]
+			HorrorAudio.play_cue("cmd_err", "Comms", -6.0, 0.02)
+			return
+		var rx := RegEx.new()
+		rx.compile("^[A-Za-z0-9_-]+$")
+		if rx.search(u) == null:
+			_status_label.modulate = COL_RED_TEXT
+			_status_label.text = "Username may only use letters, digits, _ and -."
+			HorrorAudio.play_cue("cmd_err", "Comms", -6.0, 0.02)
+			return
 	if p.length() < MIN_PASSWORD_LEN:
+		_status_label.modulate = COL_RED_TEXT
 		_status_label.text = "Passphrase must be at least %d characters." % MIN_PASSWORD_LEN
+		HorrorAudio.play_cue("cmd_err", "Comms", -6.0, 0.02)
+		return
+	if p.to_utf8_buffer().size() > MAX_PASSWORD_LEN:
+		_status_label.modulate = COL_RED_TEXT
+		_status_label.text = "Passphrase must be at most %d bytes." % MAX_PASSWORD_LEN
 		HorrorAudio.play_cue("cmd_err", "Comms", -6.0, 0.02)
 		return
 	AppConfig.server_http_url = _clean_url(AppConfig.server_http_url)
@@ -925,6 +948,11 @@ func _on_servers_listed(servers: Array) -> void:
 	if servers.is_empty():
 		return
 	var primary: Variant = servers[0]
+	if _server_id != "":
+		for s in servers:
+			if s is Dictionary and String(s.get("server_id", "")) == _server_id:
+				primary = s
+				break
 	if primary is Dictionary:
 		_server_max_players = int(primary.get("max_players", _server_max_players))
 		if _server_online and primary.has("current_players"):

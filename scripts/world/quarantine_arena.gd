@@ -51,10 +51,11 @@ func _build_floor_and_bounds() -> void:
 		add_child(mz)
 
 	var wall_col := Color(0.048, 0.042, 0.046)
-	_add_static_box(Vector3(0, 2.5, -32), Vector3(66, 5, 1.5), wall_col)
-	_add_static_box(Vector3(0, 2.5, 32), Vector3(66, 5, 1.5), wall_col)
-	_add_static_box(Vector3(-32, 2.5, 0), Vector3(1.5, 5, 66), wall_col)
-	_add_static_box(Vector3(32, 2.5, 0), Vector3(1.5, 5, 66), wall_col)
+	# Inner faces sit exactly at ±30.0 to match ZServer-Engine ARENA_HALF_EXTENT.
+	_add_static_box(Vector3(0, 2.5, -30.75), Vector3(63, 5, 1.5), wall_col)
+	_add_static_box(Vector3(0, 2.5, 30.75), Vector3(63, 5, 1.5), wall_col)
+	_add_static_box(Vector3(-30.75, 2.5, 0), Vector3(1.5, 5, 63), wall_col)
+	_add_static_box(Vector3(30.75, 2.5, 0), Vector3(1.5, 5, 63), wall_col)
 
 func _build_cover_blocks() -> void:
 	var col := Color(0.11, 0.098, 0.104)

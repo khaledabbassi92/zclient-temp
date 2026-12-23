@@ -699,7 +699,7 @@ func _set_pause_open(open: bool) -> void:
 func _disconnect_to_menu() -> void:
 	AppConfig.save_settings()
 	WorldSyncManager.clear_entities()
-	ZServerClient.disconnect_ws()
+	ZServerClient.disconnect_ws(true)
 	get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
 
 func _process(delta: float) -> void:
@@ -744,7 +744,7 @@ func _on_snapshot(snap: Dictionary) -> void:
 		_wave_label.text = "WAVE %d · INTERMISSION %ds" % [wave, remaining]
 	elif phase_raw == "lobby":
 		_wave_label.text = "WAVE %d · LOBBY" % wave
-	elif phase_raw == "active":
+	elif phase_raw == "active_wave" or phase_raw == "active":
 		_wave_label.text = "WAVE %d" % wave
 	else:
 		_wave_label.text = "WAVE %d · %s" % [wave, phase_raw.replace("_", " ").to_upper()]

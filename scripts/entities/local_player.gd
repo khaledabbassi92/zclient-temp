@@ -14,6 +14,8 @@ var is_alive: bool = true
 var input_blocked: bool = false
 var _chat_blocked: bool = false
 var _pause_blocked: bool = false
+var _move_speed_mult: float = 1.0
+var _server_weapon_synced: bool = false
 
 var _yaw: float = 0.0
 var _pitch: float = 0.0
@@ -105,7 +107,19 @@ func _sync_input_lock() -> void:
 func set_alive_state(alive: bool) -> void:
 	is_alive = alive
 
+func set_move_speed_multiplier(mult: float) -> void:
+	_move_speed_mult = clampf(mult, 0.5, 1.25)
+
+func apply_server_weapon(weapon_id: String) -> void:
+	if _server_weapon_synced or weapon_id == "":
+		return
+	_server_weapon_synced = true
+	if ZServerCatalog.WEAPONS.has(weapon_id) and weapon_id != current_weapon_id:
+		current_weapon_id = weapon_id
+		GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
+
 func select_weapon(weapon_id: String) -> void:
+	_server_weapon_synced = true
 	if ZServerCatalog.WEAPONS.has(weapon_id) and weapon_id != current_weapon_id:
 		current_weapon_id = weapon_id
 		GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
@@ -154,7 +168,7 @@ func _physics_process(delta: float) -> void:
 	if is_alive and not input_blocked and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
 		var inp: Vector2 = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 		sprinting = Input.is_action_pressed("sprint") and inp.y < -0.1
-		var spd: float = SPRINT_SPEED if sprinting else WALK_SPEED
+		var spd: float = (SPRINT_SPEED if sprinting else WALK_SPEED) * _move_speed_mult
 		var move_dir: Vector3 = (transform.basis * Vector3(inp.x, 0.0, inp.y)).normalized()
 		if move_dir.length_squared() > 0.001:
 			velocity.x = move_dir.x * spd
