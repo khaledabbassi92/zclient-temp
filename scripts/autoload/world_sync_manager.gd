@@ -126,11 +126,12 @@ func _on_world_snapshot(snap: Dictionary) -> void:
 			znode.queue_free()
 		_zombies.erase(zid)
 
-	# Sync live supply crates (server enforces <= 12.0m claim radius)
+	# Sync live supply crates using server-configured claim distance
 	var crates_raw: Variant = snap.get("supply_crates", [])
 	var seen_crates: Dictionary = {}
 	var best_crate: Dictionary = {}
-	var best_crate_dist: float = 12.01
+	var claim_range: float = maxf(1.0, float(ZServerClient.current_sector.get("supply_crate_claim_distance", 12.0)))
+	var best_crate_dist: float = claim_range + 0.01
 	if crates_raw is Array:
 		for c_var in crates_raw:
 			if not (c_var is Dictionary):

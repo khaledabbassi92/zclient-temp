@@ -1,0 +1,96 @@
+diff --git a/scripts/autoload/horror_audio.gd b/scripts/autoload/horror_audio.gd
+index bb998d4..fe407d3 100644
+--- a/scripts/autoload/horror_audio.gd
++++ b/scripts/autoload/horror_audio.gd
+@@ -61,6 +61,10 @@ func _connect_bus_events() -> void:
+ 	GameEventBus.announcement_received.connect(_on_announcement)
+ 	GameEventBus.command_result_received.connect(_on_command_result)
+ 	GameEventBus.threat_proximity_changed.connect(_on_threat_changed)
++	GameEventBus.crate_claimed.connect(_on_crate_claimed)
++	GameEventBus.loot_dropped.connect(_on_loot_dropped)
++	GameEventBus.wallet_updated.connect(_on_wallet_updated)
++	GameEventBus.death_summary_received.connect(_on_death_summary)
+ 
+ # --- Public Swappable Asset API ---
+ 
+@@ -201,6 +205,21 @@ func _on_command_result(output: Dictionary) -> void:
+ 	var ok: bool = bool(output.get("ok", true))
+ 	play_cue("cmd_ok" if ok else "cmd_err", "Comms", -6.0, 0.02)
+ 
++func _on_crate_claimed(_crate_id: int, _cash: int, _item_id: Variant, _qty: int) -> void:
++	play_cue("crate_claim", "DiegeticSFX", -2.5, 0.03)
++
++func _on_loot_dropped(_item_id: String, _display_name: String, _qty: int, _cash: int, bag_full: bool) -> void:
++	play_cue("cmd_err" if bag_full else "loot_drop", "DiegeticSFX", -4.5, 0.04)
++
++func _on_wallet_updated(_banked: int, _carried: int, delta_banked: int, _delta_carried: int, reason: String) -> void:
++	if reason == "init" or reason == "sync":
++		return
++	if delta_banked > 0:
++		play_cue("cash_bank", "Comms", -3.5, 0.02)
++
++func _on_death_summary(_mode: String, _carried_lost: int, _repair_fee: int, _items_lost: Array, _dur_lost: int) -> void:
++	play_cue("death_sting", "DiegeticSFX", -1.5, 0.02)
++
+ # --- Pre-baked Procedural AudioStreamWAV Synthesis ---
+ 
+ func _prebake_cues() -> void:
+@@ -221,6 +240,10 @@ func _prebake_cues() -> void:
+ 	_cues["cmd_err"] = _synth_tone_burst(0.14, 240.0, 175.0, 0.65)
+ 	_cues["hive_horn"] = _synth_hive_horn(1.35)
+ 	_cues["chamber_drip"] = _synth_tone_burst(0.12, 1180.0, 2100.0, 0.35)
++	_cues["crate_claim"] = _synth_tone_burst(0.18, 520.0, 1040.0, 0.65)
++	_cues["loot_drop"] = _synth_tone_burst(0.11, 680.0, 960.0, 0.50)
++	_cues["cash_bank"] = _synth_tone_burst(0.15, 880.0, 1320.0, 0.55)
++	_cues["death_sting"] = _synth_thump(0.55, 110.0, 32.0, 0.95)
+ 
+ func _make_wav(samples: PackedFloat32Array) -> AudioStreamWAV:
+ 	var pcm := PackedByteArray()
+diff --git a/scripts/autoload/world_sync_manager.gd b/scripts/autoload/world_sync_manager.gd
+index 6679555..fc7885a 100644
+--- a/scripts/autoload/world_sync_manager.gd
++++ b/scripts/autoload/world_sync_manager.gd
+@@ -126,11 +126,12 @@ func _on_world_snapshot(snap: Dictionary) -> void:
+ 			znode.queue_free()
+ 		_zombies.erase(zid)
+ 
+-	# Sync live supply crates (server enforces <= 12.0m claim radius)
++	# Sync live supply crates using server-configured claim distance
+ 	var crates_raw: Variant = snap.get("supply_crates", [])
+ 	var seen_crates: Dictionary = {}
+ 	var best_crate: Dictionary = {}
+-	var best_crate_dist: float = 12.01
++	var claim_range: float = maxf(1.0, float(ZServerClient.current_sector.get("supply_crate_claim_distance", 12.0)))
++	var best_crate_dist: float = claim_range + 0.01
+ 	if crates_raw is Array:
+ 		for c_var in crates_raw:
+ 			if not (c_var is Dictionary):
+diff --git a/scripts/ui/game_hud.gd b/scripts/ui/game_hud.gd
+index 9d82aa5..2b3b9cc 100644
+--- a/scripts/ui/game_hud.gd
++++ b/scripts/ui/game_hud.gd
+@@ -289,7 +289,7 @@ func _build_hud() -> void:
+ 	_cash_label.anchor_top = 1.0
+ 	_cash_label.anchor_bottom = 1.0
+ 	_cash_label.offset_left = 170.0
+-	_cash_label.offset_right = 420.0
++	_cash_label.offset_right = 510.0
+ 	_cash_label.offset_top = -54.0
+ 	_cash_label.offset_bottom = -30.0
+ 	_cash_label.add_theme_font_size_override("font_size", 12)
+@@ -912,7 +912,14 @@ func _on_combat_result(hit: Dictionary, xp: Variant) -> void:
+ 
+ func _on_wallet_updated(banked: int, carried: int, _db: int, _dc: int, _reason: String) -> void:
+ 	if _cash_label != null:
+-		_cash_label.text = "$%d carried · $%d bank" % [carried, banked]
++		var risk_suffix: String = ""
++		var zone_kind: String = String(ZServerClient.current_sector.get("zone_kind", ""))
++		var loss_pct: float = float(ZServerClient.current_sector.get("death_carried_loss_pct", 0.0))
++		if carried > 0 and loss_pct > 0.0 and zone_kind != "safe_zone":
++			var at_risk: int = int(round(float(carried) * loss_pct))
++			if at_risk > 0:
++				risk_suffix = " (-$%d risk)" % at_risk
++		_cash_label.text = "$%d carried%s · $%d bank" % [carried, risk_suffix, banked]
+ 
+ func _on_loot_dropped(_item_id: String, display_name: String, qty: int, cash: int, bag_full: bool) -> void:
+ 	if bag_full:

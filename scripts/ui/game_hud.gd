@@ -289,7 +289,7 @@ func _build_hud() -> void:
 	_cash_label.anchor_top = 1.0
 	_cash_label.anchor_bottom = 1.0
 	_cash_label.offset_left = 170.0
-	_cash_label.offset_right = 420.0
+	_cash_label.offset_right = 510.0
 	_cash_label.offset_top = -54.0
 	_cash_label.offset_bottom = -30.0
 	_cash_label.add_theme_font_size_override("font_size", 12)
@@ -912,7 +912,14 @@ func _on_combat_result(hit: Dictionary, xp: Variant) -> void:
 
 func _on_wallet_updated(banked: int, carried: int, _db: int, _dc: int, _reason: String) -> void:
 	if _cash_label != null:
-		_cash_label.text = "$%d carried · $%d bank" % [carried, banked]
+		var risk_suffix: String = ""
+		var zone_kind: String = String(ZServerClient.current_sector.get("zone_kind", ""))
+		var loss_pct: float = float(ZServerClient.current_sector.get("death_carried_loss_pct", 0.0))
+		if carried > 0 and loss_pct > 0.0 and zone_kind != "safe_zone":
+			var at_risk: int = int(round(float(carried) * loss_pct))
+			if at_risk > 0:
+				risk_suffix = " (-$%d risk)" % at_risk
+		_cash_label.text = "$%d carried%s · $%d bank" % [carried, risk_suffix, banked]
 
 func _on_loot_dropped(_item_id: String, display_name: String, qty: int, cash: int, bag_full: bool) -> void:
 	if bag_full:
