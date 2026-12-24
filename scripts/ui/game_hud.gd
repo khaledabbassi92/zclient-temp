@@ -90,6 +90,9 @@ func _ready() -> void:
 	GameEventBus.death_summary_received.connect(_on_death_summary)
 	GameEventBus.crate_claimed.connect(_on_crate_claimed)
 	GameEventBus.nearest_crate_changed.connect(_on_nearest_crate_changed)
+	GameEventBus.server_error_received.connect(_on_server_error)
+	GameEventBus.connection_state_changed.connect(_on_connection_state_changed)
+	_on_wallet_updated(ZServerClient.banked_cash, ZServerClient.carried_cash, 0, 0, "init")
 
 	var arena_root := get_parent().get_node_or_null("WorldEntities") as Node3D
 	var player := get_parent().get_node_or_null("LocalPlayer") as CharacterBody3D
@@ -830,10 +833,17 @@ func _on_snapshot(snap: Dictionary) -> void:
 	_last_alive_zombies = int(snap.get("alive_zombies", 0))
 	_last_alive_players = int(snap.get("alive_players", 0))
 
+	var open_sector: bool = bool(snap.get("open_sector_mode", false))
+	var safe_zone: bool = bool(snap.get("safe_zone", false))
+	var threat: int = int(snap.get("threat_level", snap.get("wave_number", 0)))
 	var wave: int = int(snap.get("wave_number", 0))
 	var phase_raw: String = String(snap.get("phase", "lobby")).to_lower()
 	var remaining: int = int(ceil(maxf(0.0, float(snap.get("phase_remaining_secs", 0.0)))))
-	if phase_raw == "intermission" and remaining > 0:
+	if safe_zone:
+		_wave_label.text = "SAFE ZONE"
+	elif open_sector:
+		_wave_label.text = "THREAT %d · OPEN SECTOR" % maxi(1, threat)
+	elif phase_raw == "intermission" and remaining > 0:
 		_wave_label.text = "WAVE %d · INTERMISSION %ds" % [wave, remaining]
 	elif phase_raw == "lobby":
 		_wave_label.text = "WAVE %d · LOBBY" % wave
@@ -845,19 +855,26 @@ func _on_snapshot(snap: Dictionary) -> void:
 	_players_label.text = "%d player" % _last_alive_players if _last_alive_players == 1 else "%d players" % _last_alive_players
 
 	var meta_parts: Array[String] = []
-	if bool(snap.get("safe_zone", false)):
-		meta_parts.append("SAFE ZONE")
+	if safe_zone:
+		meta_parts.append("TRADING OUTPOST")
+	elif open_sector and snap.get("extract_zone") is Dictionary and is_instance_valid(_local_player):
+		var ex_d: Dictionary = snap["extract_zone"]
+		var ex_p := Vector3(float(ex_d.get("x", 0.0)), 0.0, float(ex_d.get("z", 0.0)))
+		var ex_dist: int = int(round(_local_player.global_position.distance_to(ex_p)))
+		meta_parts.append("EXTRACT %dm" % ex_dist)
 	var ev: Variant = snap.get("active_event", null)
 	if ev is Dictionary and String(ev.get("codename", "")) != "":
 		meta_parts.append(String(ev.get("codename", "")).to_upper())
 	var muts: Variant = snap.get("active_mutations", [])
 	if muts is Array and not muts.is_empty():
 		meta_parts.append("MUTATIONS: %s" % ", ".join(PackedStringArray(muts)))
-	_event_label.visible = not meta_parts.is_empty()
-	_event_label.text = "  ·  ".join(meta_parts)
-
 	for p in snap.get("players", []):
 		if p is Dictionary and String(p.get("account_id", "")) == ZServerClient.account_id:
+			var filter_until: int = int(p.get("bio_filter_until_ms", 0))
+			var approx_sim_ms: int = int(round(float(_last_tick) * 1000.0 / maxf(1.0, float(ZServerClient.tick_rate_hz))))
+			if filter_until > approx_sim_ms:
+				var rem_filter_s: int = int(ceil(float(filter_until - approx_sim_ms) / 1000.0))
+				meta_parts.append("BIO FILTER %ds" % rem_filter_s)
 			var hp: float = maxf(0.0, float(p.get("hp", 100.0)))
 			var max_hp: float = maxf(1.0, float(p.get("max_hp", 100.0)))
 			var ratio: float = clampf(hp / max_hp, 0.0, 1.0)
@@ -868,6 +885,9 @@ func _on_snapshot(snap: Dictionary) -> void:
 			_hp_bar_fill.offset_right = 24.0 + 130.0 * (ratio if alive else 0.0)
 			_hp_bar_fill.color = COL_RED_BRIGHT if critical else COL_RED
 			_downed_label.visible = not alive
+			_downed_label.text = "DOWNED — [R] RESPAWN" if open_sector else "DOWNED — [R] OR WAVE RESET"
+	_event_label.visible = not meta_parts.is_empty()
+	_event_label.text = "  ·  ".join(meta_parts)
 
 	if _pause_open and _pause_view == PauseView.SETTINGS:
 		_refresh_diagnostics()
@@ -901,8 +921,9 @@ func _on_loot_dropped(_item_id: String, display_name: String, qty: int, cash: in
 		var extra: String = "  +$%d" % cash if cash > 0 else ""
 		_show_toast("+%dx %s%s" % [qty, display_name, extra], COL_HEADSHOT, 4.0)
 
-func _on_death_summary(_mode: String, carried_lost: int, repair_fee: int, _items: Array, dur_lost: int) -> void:
-	var note: String = "DOWNED · -$%d carried · -%d dur" % [carried_lost, dur_lost]
+func _on_death_summary(_mode: String, carried_lost: int, repair_fee: int, items_lost: Array, dur_lost: int) -> void:
+	var items_txt: String = " · -%d bag stack(s)" % items_lost.size() if not items_lost.is_empty() else ""
+	var note: String = "DOWNED · -$%d carried%s · -%d dur" % [carried_lost, items_txt, dur_lost]
 	if repair_fee > 0:
 		note = "DOWNED · -$%d repair · -%d dur" % [repair_fee, dur_lost]
 	_show_toast(note, COL_RED_BRIGHT, 5.5)
@@ -916,7 +937,8 @@ func _on_nearest_crate_changed(info: Dictionary) -> void:
 		_crate_prompt.visible = false
 	else:
 		_crate_prompt.visible = true
-		_crate_prompt.text = "[E] CLAIM SUPPLY CRATE #%d · T%d" % [int(info.get("crate_id", 0)), int(info.get("tier", 1))]
+		var cdist: int = int(round(float(info.get("dist", 0.0))))
+		_crate_prompt.text = "[E] CLAIM SUPPLY CRATE #%d · T%d · %dm" % [int(info.get("crate_id", 0)), int(info.get("tier", 1)), cdist]
 
 func _on_damaged(_new_hp: float, _max_hp: float, _delta: float) -> void:
 	_damage_pulse = 0.88
@@ -951,6 +973,15 @@ func _on_hive_alert(wave: int, event_name: Variant, warnings: Array) -> void:
 		_alert_label.text = "\n".join(parts)
 		_alert_timer = 8.5
 		_interference_pulse = 0.85
+
+func _on_server_error(msg: String) -> void:
+	_show_toast(msg, COL_RED_BRIGHT, 4.0)
+
+func _on_connection_state_changed(conn_state: String, detail: String) -> void:
+	if conn_state == "reconnecting":
+		_show_toast("Reconnecting: %s" % detail, COL_RED_BRIGHT, 4.5)
+	elif conn_state == "connected":
+		_show_toast("Connected: %s" % detail, COL_TEXT, 2.5)
 
 func _on_kicked(_reason: String) -> void:
 	WorldSyncManager.clear_entities()

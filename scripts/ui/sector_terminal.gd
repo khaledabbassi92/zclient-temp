@@ -294,6 +294,10 @@ func _render_loadout() -> void:
 			var ebtn := _make_btn("EQUIP", false)
 			ebtn.pressed.connect(func(): _run_cmd("/equip %s" % short_ref))
 			row.add_child(ebtn)
+		elif cat == "WEAPON_MOD":
+			var mbtn := _make_btn("ATTACH HINT", false)
+			mbtn.pressed.connect(func(): _set_feedback("Attach via chat: /mod attach <weapon_ref> %s" % short_ref, COL_MUTED))
+			row.add_child(mbtn)
 		if int(def.get("sell_price", 0)) > 0:
 			var sbtn := _make_btn("SELL $%d" % int(def.get("sell_price", 0)), false)
 			sbtn.pressed.connect(func(): _run_cmd("/shop sell %s 1" % short_ref))
@@ -376,9 +380,13 @@ func _render_trades() -> void:
 		var off_cash: int = int(tr.get("offered_cash", 0))
 		var req_cash: int = int(tr.get("requested_cash", 0))
 		var incoming: bool = String(tr.get("to_account_id", "")) == ZServerClient.account_id
+		var off_item: Variant = tr.get("offered_item_instance_id", null)
+		var req_item: Variant = tr.get("requested_item_instance_id", null)
+		var off_tag: String = " + item" if off_item != null and String(off_item) != "" else ""
+		var req_tag: String = " + item" if req_item != null and String(req_item) != "" else ""
 		var row := _add_row_card(
 			"%s OFFER #%s" % ["INCOMING" if incoming else "OUTGOING", tid],
-			"Offer $%d · Request $%d · Status: %s" % [off_cash, req_cash, status]
+			"Offer $%d%s · Request $%d%s · Status: %s" % [off_cash, off_tag, req_cash, req_tag, status]
 		)
 		if status == "PENDING":
 			if incoming:
@@ -404,10 +412,14 @@ func _render_profile_and_sectors() -> void:
 				tags.append(String(r["short_tag"]))
 
 	var tag_str: String = (" [%s]" % ", ".join(tags)) if not tags.is_empty() else ""
+	var xp_into: int = int(prog.get("xp_into_level", 0))
+	var xp_next: int = int(prog.get("xp_for_next_level", 0))
+	var xp_progress: String = " (%d/%d next)" % [xp_into, xp_next] if xp_next > 0 else ""
 	_add_row_card(
 		"%s%s  ·  LVL %d" % [ZServerClient.username, tag_str, int(stats.get("level", 1))],
-		"XP %d · Kills %d · Headshots %d · Deaths %d · Waves %d" % [
+		"XP %d%s · Kills %d · Headshots %d · Deaths %d · Waves %d" % [
 			int(stats.get("total_xp", 0)),
+			xp_progress,
 			int(stats.get("kills", 0)),
 			int(stats.get("headshots", 0)),
 			int(stats.get("deaths", 0)),
@@ -441,6 +453,9 @@ func _render_profile_and_sectors() -> void:
 		var key_txt: String = " · Key: %s" % String(req_key) if req_key != null and String(req_key) != "" else ""
 		var desc: String = String(sec.get("description", ""))
 		var row := _add_row_card(dname, "T%d · Loot x%.2f%s — %s" % [tier, mult, key_txt, desc])
+		var ibtn := _make_btn("INFO", false)
+		ibtn.pressed.connect(func(): _run_cmd("/sector info %s" % sid))
+		row.add_child(ibtn)
 		if sid == active_id:
 			var cur_lbl := Label.new()
 			cur_lbl.text = "ACTIVE"
@@ -449,12 +464,19 @@ func _render_profile_and_sectors() -> void:
 			cur_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 			row.add_child(cur_lbl)
 		else:
-			var tbtn := _make_btn("TRANSFER", true)
-			tbtn.pressed.connect(func():
-				_set_feedback("Requesting transfer to %s..." % sid, COL_MUTED)
-				ZServerClient.request_transfer(sid)
-			)
-			row.add_child(tbtn)
+			var shard: Dictionary = ZServerClient.find_live_server(sid)
+			var shard_ep: String = String(shard.get("endpoint", ""))
+			if not shard.is_empty() and AppConfig.is_ws_transfer_endpoint(shard_ep):
+				var tbtn := _make_btn("TRANSFER", true)
+				tbtn.pressed.connect(func():
+					_set_feedback("Requesting transfer to %s..." % sid, COL_MUTED)
+					ZServerClient.request_transfer(sid)
+				)
+				row.add_child(tbtn)
+			elif ZServerClient.is_staff:
+				var swbtn := _make_btn("SWITCH PRESET", true)
+				swbtn.pressed.connect(func(): _run_cmd("/sector set %s" % sid))
+				row.add_child(swbtn)
 
 func _add_quick_btn(text: String, cb: Callable) -> void:
 	var btn := _make_btn(text, false)

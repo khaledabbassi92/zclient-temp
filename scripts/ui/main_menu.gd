@@ -815,8 +815,7 @@ func _toggle_mode() -> void:
 	_status_label.text = ""
 
 func _clean_url(raw_url: String) -> String:
-	var clean: String = raw_url.strip_edges().trim_suffix("/")
-	return "http://127.0.0.1:8090" if clean == "" else clean
+	return AppConfig.derive_http_url(raw_url)
 
 func _apply_endpoint_and_refresh(raw_url: String) -> void:
 	var clean: String = _clean_url(raw_url)

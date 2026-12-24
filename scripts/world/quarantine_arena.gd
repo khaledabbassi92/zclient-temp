@@ -4,12 +4,17 @@ extends Node3D
 
 var _flicker_lights: Array[OmniLight3D] = []
 var _flicker_time: float = 0.0
+var _extract_root: Node3D
+var _extract_ring: MeshInstance3D
+var _extract_label: Label3D
 
 func _ready() -> void:
 	_setup_environment()
 	_build_floor_and_bounds()
 	_build_cover_blocks()
 	_build_lights()
+	_build_extract_marker()
+	GameEventBus.extract_zone_updated.connect(_on_extract_zone_updated)
 
 func _setup_environment() -> void:
 	var env := Environment.new()
@@ -93,6 +98,47 @@ func _build_lights() -> void:
 		l.omni_range = 20.0
 		add_child(l)
 		_flicker_lights.append(l)
+
+func _build_extract_marker() -> void:
+	_extract_root = Node3D.new()
+	_extract_root.name = "ExtractZoneMarker"
+	_extract_root.visible = false
+	add_child(_extract_root)
+
+	_extract_ring = MeshInstance3D.new()
+	var torus := TorusMesh.new()
+	torus.inner_radius = 0.96
+	torus.outer_radius = 1.02
+	_extract_ring.mesh = torus
+	_extract_ring.position = Vector3(0.0, 0.06, 0.0)
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color(0.24, 0.85, 0.56)
+	mat.emission_enabled = true
+	mat.emission = Color(0.20, 0.88, 0.52)
+	mat.emission_energy_multiplier = 1.35
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.albedo_color.a = 0.72
+	_extract_ring.material_override = mat
+	_extract_root.add_child(_extract_ring)
+
+	_extract_label = Label3D.new()
+	_extract_label.position = Vector3(0.0, 2.8, 0.0)
+	_extract_label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	_extract_label.font_size = 26
+	_extract_label.outline_size = 3
+	_extract_label.pixel_size = 0.005
+	_extract_label.modulate = Color(0.55, 0.96, 0.74)
+	_extract_label.text = "EXTRACT ZONE (/extract)"
+	_extract_root.add_child(_extract_label)
+
+func _on_extract_zone_updated(zone_pos: Vector3, radius: float, active: bool) -> void:
+	if _extract_root == null:
+		return
+	_extract_root.visible = active
+	_extract_root.position = Vector3(zone_pos.x, 0.0, zone_pos.z)
+	if _extract_ring != null:
+		var r: float = maxf(1.5, radius)
+		_extract_ring.scale = Vector3(r, 1.0, r)
 
 func _process(delta: float) -> void:
 	_flicker_time += delta

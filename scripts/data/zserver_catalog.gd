@@ -109,6 +109,10 @@ static func get_weapon(weapon_id: String) -> Dictionary:
 		var lw: Dictionary = _live_weapons[weapon_id]
 		if lw.has("display_name"):
 			base["display_name"] = String(lw["display_name"])
+		if lw.has("damage_type"):
+			base["damage_type"] = String(lw["damage_type"])
+		if lw.has("headshot_multiplier"):
+			base["headshot_mult"] = float(lw["headshot_multiplier"])
 		if lw.has("fire_interval_ms"):
 			base["fire_interval_ms"] = int(lw["fire_interval_ms"])
 		if lw.has("max_range"):
@@ -117,7 +121,20 @@ static func get_weapon(weapon_id: String) -> Dictionary:
 			base["unlock_level"] = int(lw["unlock_level"])
 		if lw.has("base_damage"):
 			base["base_damage"] = float(lw["base_damage"])
+		if lw.has("required_permission"):
+			base["required_permission"] = lw["required_permission"]
 	return base
+
+static func get_live_weapon_ids() -> Array[String]:
+	var out: Array[String] = []
+	for wid in WEAPON_ORDER:
+		if _live_weapons.is_empty() or _live_weapons.has(wid):
+			out.append(wid)
+	for wid in _live_weapons.keys():
+		var s: String = String(wid)
+		if not out.has(s):
+			out.append(s)
+	return out
 
 static func get_archetype_visual(archetype_id: String) -> Dictionary:
 	return ARCHETYPES.get(archetype_id, ARCHETYPES["DRONE"])

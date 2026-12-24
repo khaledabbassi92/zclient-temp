@@ -21,6 +21,8 @@ signal local_player_fired(weapon_id: String, muzzle_pos: Vector3)
 signal local_player_stepped(sprinting: bool)
 signal threat_proximity_changed(nearest_zombie_dist: float, hp_ratio: float, wave_phase: String)
 signal nearest_crate_changed(crate_info: Dictionary)
+signal extract_zone_updated(zone_pos: Vector3, radius: float, active: bool)
+signal profile_updated(card: Dictionary, is_staff: bool, staff_priority: Variant)
 
 # Economy, Loot & Sector State
 signal wallet_updated(banked_cash: int, carried_cash: int, delta_banked: int, delta_carried: int, reason: String)

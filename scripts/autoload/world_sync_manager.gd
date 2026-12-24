@@ -15,6 +15,7 @@ var _last_local_hp: float = 100.0
 var _latest_phase: String = "lobby"
 var _latest_snapshot: Dictionary = {}
 var _nearest_crate: Dictionary = {}
+var _last_extract_key: String = ""
 
 func _ready() -> void:
 	GameEventBus.world_snapshot_received.connect(_on_world_snapshot)
@@ -42,7 +43,9 @@ func clear_entities() -> void:
 	_latest_phase = "lobby"
 	_latest_snapshot = {}
 	_nearest_crate = {}
+	_last_extract_key = ""
 	GameEventBus.nearest_crate_changed.emit({})
+	GameEventBus.extract_zone_updated.emit(Vector3.ZERO, 8.0, false)
 
 func get_latest_snapshot() -> Dictionary:
 	return _latest_snapshot
@@ -164,6 +167,17 @@ func _on_world_snapshot(snap: Dictionary) -> void:
 		_nearest_crate = best_crate
 		GameEventBus.nearest_crate_changed.emit(_nearest_crate)
 
+	# Sync open-sector extraction zone visual marker
+	var open_mode: bool = bool(snap.get("open_sector_mode", false))
+	var safe_zone: bool = bool(snap.get("safe_zone", false))
+	var ex_pos: Vector3 = _dict_to_vec3(snap.get("extract_zone", {}))
+	var ex_rad: float = maxf(1.5, float(snap.get("extract_radius", 8.0)))
+	var ex_active: bool = open_mode and not safe_zone
+	var ex_key: String = "%s|%.1f|%.1f|%.1f" % [str(ex_active), ex_pos.x, ex_pos.z, ex_rad]
+	if ex_key != _last_extract_key:
+		_last_extract_key = ex_key
+		GameEventBus.extract_zone_updated.emit(ex_pos, ex_rad, ex_active)
+
 	GameEventBus.threat_proximity_changed.emit(nearest_dist, hp_ratio, _latest_phase)
 
 func _sync_local_player(p: Dictionary) -> float:
@@ -178,6 +192,9 @@ func _sync_local_player(p: Dictionary) -> float:
 		var drift: float = local_player.global_position.distance_to(server_pos)
 		if drift > AppConfig.drift_snap_threshold:
 			local_player.global_position = server_pos
+			local_player.velocity = Vector3.ZERO
+			if local_player.has_method("notify_server_snap"):
+				local_player.call("notify_server_snap", server_pos)
 		if local_player.has_method("set_alive_state"):
 			local_player.call("set_alive_state", bool(p.get("alive", true)))
 		if local_player.has_method("set_move_speed_multiplier"):

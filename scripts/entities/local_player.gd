@@ -16,7 +16,7 @@ var _chat_blocked: bool = false
 var _pause_blocked: bool = false
 var _terminal_blocked: bool = false
 var _move_speed_mult: float = 1.0
-var _server_weapon_synced: bool = false
+var _last_server_weapon: String = ""
 
 var _yaw: float = 0.0
 var _pitch: float = 0.0
@@ -116,19 +116,31 @@ func set_alive_state(alive: bool) -> void:
 func set_move_speed_multiplier(mult: float) -> void:
 	_move_speed_mult = clampf(mult, 0.5, 1.25)
 
+func notify_server_snap(pos: Vector3) -> void:
+	_last_sent_pos = pos
+
 func apply_server_weapon(weapon_id: String) -> void:
-	if _server_weapon_synced or weapon_id == "":
+	if weapon_id == "" or weapon_id == _last_server_weapon:
 		return
-	_server_weapon_synced = true
+	_last_server_weapon = weapon_id
 	if ZServerCatalog.WEAPONS.has(weapon_id) and weapon_id != current_weapon_id:
 		current_weapon_id = weapon_id
 		GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
 
 func select_weapon(weapon_id: String) -> void:
-	_server_weapon_synced = true
-	if ZServerCatalog.WEAPONS.has(weapon_id) and weapon_id != current_weapon_id:
-		current_weapon_id = weapon_id
-		GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
+	if not ZServerCatalog.WEAPONS.has(weapon_id) or weapon_id == current_weapon_id:
+		return
+	var w: Dictionary = ZServerCatalog.get_weapon(weapon_id)
+	var unlocked: bool = ZServerCatalog.is_weapon_unlocked(
+		weapon_id,
+		ZServerClient.get_player_level(),
+		ZServerClient.get_unlocked_weapons()
+	)
+	if not unlocked:
+		GameEventBus.server_error_received.emit("%s unlocks at level %d." % [String(w.get("short", weapon_id)), int(w.get("unlock_level", 1))])
+		return
+	current_weapon_id = weapon_id
+	GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
 
 func _input(event: InputEvent) -> void:
 	if input_blocked:
@@ -154,6 +166,10 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		if event.keycode == KEY_F2:
 			Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED else Input.MOUSE_MODE_CAPTURED
+			return
+		if not is_alive and event.is_action_pressed("respawn"):
+			ZServerClient.send_command("/respawn")
+			get_viewport().set_input_as_handled()
 			return
 		if is_alive and event.is_action_pressed("interact_crate"):
 			if WorldSyncManager.claim_nearest_crate():
@@ -221,8 +237,14 @@ func _physics_process(delta: float) -> void:
 			ZServerClient.send_move_intent(global_position, aim_dir)
 
 func _fire_weapon() -> void:
+	if not is_alive:
+		return
+	var snap: Dictionary = WorldSyncManager.get_latest_snapshot()
+	if bool(snap.get("safe_zone", false)):
+		return
 	var w: Dictionary = ZServerCatalog.get_weapon(current_weapon_id)
-	_fire_cooldown = float(w.get("fire_interval_ms", 200)) / 1000.0
+	# Small +15ms cushion prevents discrete 20Hz server tick jitter rejections on full-auto.
+	_fire_cooldown = (float(w.get("fire_interval_ms", 200)) + 15.0) / 1000.0
 	var max_range: float = float(w.get("max_range", 50.0))
 	_recoil_pitch += float(w.get("recoil", 0.015))
 	_viewmodel.position.z = -0.29
@@ -250,4 +272,7 @@ func _fire_weapon() -> void:
 
 	GameEventBus.local_player_fired.emit(current_weapon_id, _muzzle_light.global_position)
 	if target_id > 0:
-		ZServerClient.send_fire_intent(current_weapon_id, aim_dir, target_id, claim_headshot)
+		# ZServer-Engine validates fire cones and headshots against horizontal (y=0) entity vectors.
+		var server_aim := Vector3(aim_dir.x, 0.0, aim_dir.z)
+		server_aim = server_aim.normalized() if server_aim.length_squared() > 0.0001 else aim_dir
+		ZServerClient.send_fire_intent(current_weapon_id, server_aim, target_id, claim_headshot)

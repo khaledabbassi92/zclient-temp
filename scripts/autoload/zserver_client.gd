@@ -13,6 +13,8 @@ var username: String = ""
 var current_server_id: String = ""
 var tick_rate_hz: int = 20
 var last_rtt_ms: int = 0
+var is_staff: bool = false
+var staff_priority: Variant = null
 
 # Cached sector & economy state hydrated from WS + REST
 var banked_cash: int = 0
@@ -21,6 +23,7 @@ var stash_slots: int = 32
 var bag_count: int = 0
 var stash_count: int = 0
 var current_sector: Dictionary = {}
+var server_instances: Array = []
 var owned_items: Array = []
 var trade_offers: Array = []
 var market_listings: Array = []
@@ -38,6 +41,7 @@ var _manual_disconnect: bool = false
 var _http_health: HTTPRequest
 var _http_servers: HTTPRequest
 var _http_auth: HTTPRequest
+var _http_me: HTTPRequest
 var _http_catalog: HTTPRequest
 var _http_wallet: HTTPRequest
 var _http_items: HTTPRequest
@@ -48,6 +52,7 @@ func _ready() -> void:
 	_http_health = _make_http("HttpHealth", _on_health_done)
 	_http_servers = _make_http("HttpServers", _on_servers_done)
 	_http_auth = _make_http("HttpAuth", _on_auth_http_done)
+	_http_me = _make_http("HttpMe", _on_me_done)
 	_http_catalog = _make_http("HttpCatalog", _on_catalog_done)
 	_http_wallet = _make_http("HttpWallet", _on_wallet_done)
 	_http_items = _make_http("HttpItems", _on_items_done)
@@ -113,12 +118,27 @@ func fetch_market() -> void:
 	_http_market.cancel_request()
 	_http_market.request(url)
 
+func fetch_me() -> void:
+	if token == "":
+		return
+	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/api/v1/auth/me"
+	_http_me.cancel_request()
+	_http_me.request(url, _auth_headers())
+
 func refresh_sector_state() -> void:
+	fetch_servers()
 	fetch_catalog()
+	fetch_me()
 	fetch_wallet()
 	fetch_items()
 	fetch_trades()
 	fetch_market()
+
+func find_live_server(server_id: String) -> Dictionary:
+	for raw in server_instances:
+		if raw is Dictionary and String(raw.get("server_id", "")) == server_id:
+			return raw
+	return {}
 
 func register_account(user: String, password: String) -> void:
 	_post_auth("/api/v1/auth/register", user, password)
@@ -149,15 +169,33 @@ func _on_health_done(result: int, code: int, _headers: PackedStringArray, body: 
 
 func _on_servers_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		server_instances = []
 		GameEventBus.servers_listed.emit([])
 		return
 	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
 	if parsed is Array:
+		server_instances = parsed
 		GameEventBus.servers_listed.emit(parsed)
-	elif parsed is Dictionary and parsed.has("servers"):
+	elif parsed is Dictionary and parsed.has("servers") and parsed["servers"] is Array:
+		server_instances = parsed["servers"]
 		GameEventBus.servers_listed.emit(parsed["servers"])
 	else:
+		server_instances = []
 		GameEventBus.servers_listed.emit([])
+
+func _on_me_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary:
+		if parsed.get("card") is Dictionary:
+			player_card = parsed["card"]
+			account_id = String(player_card.get("account_id", account_id))
+			username = String(player_card.get("username", username))
+		is_staff = bool(parsed.get("is_staff", false))
+		staff_priority = parsed.get("staff_priority", null)
+		GameEventBus.profile_updated.emit(player_card, is_staff, staff_priority)
+		GameEventBus.sector_data_updated.emit("profile", parsed)
 
 func _on_catalog_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
@@ -228,6 +266,7 @@ func _on_auth_http_done(result: int, code: int, _headers: PackedStringArray, bod
 			username = String(player_card.get("username", ""))
 		_has_connected_once = false
 		_initial_connect_attempts = 0
+		AppConfig.server_http_url = AppConfig.derive_http_url(AppConfig.server_http_url)
 		AppConfig.server_ws_url = AppConfig.derive_ws_url(AppConfig.server_http_url)
 		connect_ws()
 	else:
@@ -266,11 +305,14 @@ func disconnect_ws(clear_session: bool = false) -> void:
 		username = ""
 		current_server_id = ""
 		last_rtt_ms = 0
+		is_staff = false
+		staff_priority = null
 		banked_cash = 0
 		carried_cash = 0
 		bag_count = 0
 		stash_count = 0
 		current_sector = {}
+		server_instances.clear()
 		owned_items.clear()
 		trade_offers.clear()
 		market_listings.clear()
@@ -353,10 +395,15 @@ func send_move_intent(pos: Vector3, aim_dir: Vector3) -> void:
 	if not is_ready_for_gameplay():
 		return
 	_seq += 1
+	var clamped := Vector3(
+		clampf(pos.x, -30.0, 30.0),
+		clampf(pos.y, 0.0, 8.0),
+		clampf(pos.z, -30.0, 30.0)
+	)
 	var dir: Vector3 = aim_dir.normalized() if aim_dir.length_squared() > 0.0001 else Vector3.FORWARD
 	_send_json({
 		"type": "move_intent",
-		"pos": {"x": pos.x, "y": pos.y, "z": pos.z},
+		"pos": {"x": clamped.x, "y": clamped.y, "z": clamped.z},
 		"aim_dir": {"x": dir.x, "y": dir.y, "z": dir.z},
 		"seq": _seq,
 	})
@@ -451,11 +498,20 @@ func _handle_packet(raw: String) -> void:
 		"world_snapshot":
 			GameEventBus.world_snapshot_received.emit(msg)
 		"combat_result":
+			var hit_d: Dictionary = msg.get("hit", {}) if msg.get("hit") is Dictionary else {}
 			var xp_v: Variant = msg.get("xp", null)
-			if xp_v is Dictionary and player_card.get("progression") is Dictionary and player_card["progression"].get("stats") is Dictionary:
-				player_card["progression"]["stats"]["level"] = int(xp_v.get("new_level", get_player_level()))
-				player_card["progression"]["stats"]["total_xp"] = int(xp_v.get("new_total_xp", player_card["progression"]["stats"].get("total_xp", 0)))
-			GameEventBus.combat_result_received.emit(msg.get("hit", {}), xp_v)
+			if player_card.get("progression") is Dictionary and player_card["progression"].get("stats") is Dictionary:
+				var stats: Dictionary = player_card["progression"]["stats"]
+				if bool(hit_d.get("killed", false)):
+					stats["kills"] = int(stats.get("kills", 0)) + 1
+					if bool(hit_d.get("headshot", false)):
+						stats["headshots"] = int(stats.get("headshots", 0)) + 1
+				if xp_v is Dictionary:
+					stats["level"] = int(xp_v.get("new_level", get_player_level()))
+					stats["total_xp"] = int(xp_v.get("new_total_xp", stats.get("total_xp", 0)))
+					if bool(xp_v.get("leveled_up", false)):
+						fetch_me()
+			GameEventBus.combat_result_received.emit(hit_d, xp_v)
 		"wallet_update":
 			banked_cash = int(msg.get("banked_cash", banked_cash))
 			carried_cash = int(msg.get("carried_cash", carried_cash))
@@ -477,6 +533,9 @@ func _handle_packet(raw: String) -> void:
 			fetch_items()
 			fetch_wallet()
 		"death_summary":
+			if player_card.get("progression") is Dictionary and player_card["progression"].get("stats") is Dictionary:
+				var dstats: Dictionary = player_card["progression"]["stats"]
+				dstats["deaths"] = int(dstats.get("deaths", 0)) + 1
 			GameEventBus.death_summary_received.emit(
 				String(msg.get("mode", "")),
 				int(msg.get("carried_cash_lost", 0)),
@@ -484,6 +543,7 @@ func _handle_packet(raw: String) -> void:
 				msg.get("bag_items_lost", []),
 				int(msg.get("durability_lost", 0))
 			)
+			fetch_me()
 			fetch_items()
 			fetch_wallet()
 		"crate_claimed":
@@ -515,11 +575,16 @@ func _handle_packet(raw: String) -> void:
 			var endpoint: String = String(msg.get("endpoint", "")).strip_edges()
 			var ticket: String = String(msg.get("ticket", ""))
 			GameEventBus.transfer_ticket_received.emit(target_id, endpoint, ticket)
-			var has_scheme: bool = endpoint.begins_with("http://") or endpoint.begins_with("https://") or endpoint.begins_with("ws://") or endpoint.begins_with("wss://")
-			if endpoint == "" or not has_scheme or endpoint.contains("0.0.0.0") or endpoint.contains("[::]"):
-				GameEventBus.server_error_received.emit("Transfer aborted: shard `%s` advertised non-WebSocket endpoint `%s`." % [target_id, endpoint])
+			if target_id == current_server_id:
+				GameEventBus.announcement_received.emit("SECTOR", "Already connected to %s." % target_id)
+			elif not AppConfig.is_ws_transfer_endpoint(endpoint):
+				GameEventBus.server_error_received.emit("Transfer aborted: shard `%s` advertised non-WebSocket endpoint `%s`. Set AEGIS_PUBLIC_ENDPOINT on that server." % [target_id, endpoint])
 			elif ticket != "":
-				connect_ws(AppConfig.derive_ws_url(endpoint))
+				# Keep both HTTP REST base URL and WS endpoint in sync on shard handoff.
+				# ZServer-Engine validates the existing signed session token on WS authenticate.
+				AppConfig.server_http_url = AppConfig.derive_http_url(endpoint)
+				AppConfig.server_ws_url = AppConfig.derive_ws_url(AppConfig.server_http_url)
+				connect_ws(AppConfig.server_ws_url)
 		"kicked":
 			_manual_disconnect = true
 			var reason: String = String(msg.get("reason", "Removed by server"))
