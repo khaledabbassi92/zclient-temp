@@ -1,35 +1,61 @@
 class_name AnimationBridge
 extends Node
-## Drop-in animation adapter attached under VisualMount on players and zombies.
-## Currently drives minimal capsule squash/flash feedback; subclass or replace it
-## once real .glb rigs and AnimationTree state machines are imported.
+## Unified animation adapter for both procedural rigs and imported .glb models.
+## Plays embedded AnimationPlayer clips by name (idle, walk, run, attack, fire, hit, death)
+## and cleanly falls back to material flash/squash feedback if no AnimationPlayer exists.
 
 signal locomotion_updated(speed: float, grounded: bool, sprinting: bool)
 signal action_triggered(action_name: String)
 
 var _visual_root: Node3D = null
 var _accent_material: StandardMaterial3D = null
+var _anim_player: AnimationPlayer = null
 var _base_color: Color = Color.WHITE
 var _flash_timer: float = 0.0
 var _rallied: bool = false
+var _current_loco: String = ""
+var _one_shot_timer: float = 0.0
+var _dead: bool = false
 
-func setup(visual_root: Node3D, accent_material: StandardMaterial3D = null) -> void:
+func setup(visual_root: Node3D, accent_material: StandardMaterial3D = null, anim_player: AnimationPlayer = null) -> void:
 	_visual_root = visual_root
 	_accent_material = accent_material
+	_anim_player = anim_player if anim_player != null else (ModelFactory.find_animation_player(visual_root) if visual_root != null else null)
 	if _accent_material != null:
 		_base_color = _accent_material.albedo_color
+	_current_loco = ""
+	_dead = false
+	_one_shot_timer = 0.0
+	if _anim_player != null:
+		_play_clip("idle")
+		_current_loco = "idle"
 
 func _process(delta: float) -> void:
 	if _flash_timer > 0.0:
 		_flash_timer -= delta
 		if _flash_timer <= 0.0 and _accent_material != null:
 			_accent_material.albedo_color = _base_color
-			_accent_material.emission_energy_multiplier = 1.15 if _rallied else 0.35
+			_accent_material.emission_energy_multiplier = 1.15 if _rallied else 0.30
+	if _one_shot_timer > 0.0:
+		_one_shot_timer -= delta
+		if _one_shot_timer <= 0.0 and not _dead and _current_loco != "":
+			_play_clip(_current_loco)
 
 func set_locomotion(speed: float, grounded: bool, sprinting: bool) -> void:
 	locomotion_updated.emit(speed, grounded, sprinting)
+	if _dead:
+		return
+	var next_clip: String = "idle"
+	if speed > 0.25:
+		next_clip = "run" if sprinting else "walk"
+	if next_clip != _current_loco:
+		_current_loco = next_clip
+		if _one_shot_timer <= 0.0:
+			_play_clip(next_clip)
 
 func trigger_fire(weapon_id: String) -> void:
+	if not _dead:
+		_play_one_shot("fire", 0.18)
 	action_triggered.emit("fire:" + weapon_id)
 
 func trigger_hit(headshot: bool) -> void:
@@ -37,22 +63,71 @@ func trigger_hit(headshot: bool) -> void:
 	if _accent_material != null:
 		_accent_material.albedo_color = Color(1.0, 0.92, 0.72) if headshot else Color(1.0, 0.45, 0.45)
 		_accent_material.emission_energy_multiplier = 1.8
-	if _visual_root != null:
+	if _anim_player != null and not _dead and _has_clip("hit"):
+		_play_one_shot("hit", 0.22)
+	elif _visual_root != null and not _dead:
 		var tw := create_tween()
 		tw.tween_property(_visual_root, "scale", Vector3(1.08, 0.94, 1.08), 0.05)
 		tw.tween_property(_visual_root, "scale", Vector3.ONE, 0.09)
 	action_triggered.emit("headshot" if headshot else "hit")
 
 func trigger_attack() -> void:
+	if not _dead:
+		_play_one_shot("attack", 0.42)
 	action_triggered.emit("attack")
 
 func trigger_death() -> void:
-	if _visual_root != null:
+	if _dead:
+		return
+	_dead = true
+	if _anim_player != null and _has_clip("death"):
+		_play_clip("death")
+	elif _visual_root != null:
 		var tw := create_tween()
 		tw.tween_property(_visual_root, "scale", Vector3(1.1, 0.2, 1.1), 0.18)
 	action_triggered.emit("death")
 
+func set_alive(alive: bool) -> void:
+	if alive and _dead:
+		_dead = false
+		_one_shot_timer = 0.0
+		if _visual_root != null:
+			_visual_root.scale = Vector3.ONE
+		_current_loco = "idle"
+		_play_clip("idle")
+	elif not alive and not _dead:
+		trigger_death()
+
 func set_rallied(active: bool) -> void:
 	_rallied = active
 	if _accent_material != null and _flash_timer <= 0.0:
-		_accent_material.emission_energy_multiplier = 1.15 if active else 0.35
+		_accent_material.emission_energy_multiplier = 1.15 if active else 0.30
+
+func _play_one_shot(clip_name: String, fallback_dur: float) -> void:
+	var resolved: String = _resolve_clip(clip_name)
+	if resolved == "" or _anim_player == null:
+		return
+	_anim_player.stop()
+	_anim_player.play(resolved)
+	var anim: Animation = _anim_player.get_animation(resolved)
+	_one_shot_timer = anim.length if anim != null and anim.length > 0.05 else fallback_dur
+
+func _play_clip(clip_name: String) -> void:
+	var resolved: String = _resolve_clip(clip_name)
+	if resolved == "" or _anim_player == null:
+		return
+	if _anim_player.current_animation != resolved or not _anim_player.is_playing():
+		_anim_player.play(resolved)
+
+func _has_clip(clip_name: String) -> bool:
+	return _resolve_clip(clip_name) != ""
+
+func _resolve_clip(clip_name: String) -> String:
+	if _anim_player == null:
+		return ""
+	var target: String = clip_name.to_lower()
+	for raw in _anim_player.get_animation_list():
+		var name_s: String = String(raw)
+		if name_s.to_lower() == target:
+			return name_s
+	return ""

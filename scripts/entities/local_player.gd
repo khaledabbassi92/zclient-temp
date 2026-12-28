@@ -30,8 +30,15 @@ var _recoil_pitch: float = 0.0
 
 var _camera: Camera3D
 var _head_pivot: Node3D
+var _weapon_mount: Node3D
+var _viewmodel_root: Node3D = null
+var _viewmodel_slide: Node3D = null
+var _viewmodel_anim: AnimationPlayer = null
 var _muzzle_light: OmniLight3D
-var _viewmodel: MeshInstance3D
+var _draw_offset: float = 0.0
+var _slash_angle: float = 0.0
+var _slide_kick: float = 0.0
+var _weapon_base_pos := Vector3(0.24, -0.22, -0.34)
 
 func _ready() -> void:
 	current_weapon_id = AppConfig.default_weapon_id
@@ -70,29 +77,41 @@ func _build_rig() -> void:
 	_camera.near = 0.05
 	_head_pivot.add_child(_camera)
 
-	var mount := Node3D.new()
-	mount.name = "VisualMount"
-	_camera.add_child(mount)
-
-	_viewmodel = MeshInstance3D.new()
-	var box := BoxMesh.new()
-	box.size = Vector3(0.085, 0.105, 0.44)
-	_viewmodel.mesh = box
-	_viewmodel.position = Vector3(0.24, -0.22, -0.38)
-	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.09, 0.09, 0.10)
-	mat.metallic = 0.55
-	mat.roughness = 0.42
-	_viewmodel.material_override = mat
-	mount.add_child(_viewmodel)
+	_weapon_mount = Node3D.new()
+	_weapon_mount.name = "VisualMount"
+	_weapon_mount.position = _weapon_base_pos
+	_camera.add_child(_weapon_mount)
 
 	_muzzle_light = OmniLight3D.new()
 	_muzzle_light.name = "MuzzleSocket"
-	_muzzle_light.position = Vector3(0.24, -0.18, -0.68)
+	_muzzle_light.position = Vector3(0.0, 0.02, -0.52)
 	_muzzle_light.light_color = Color(1.0, 0.55, 0.24)
 	_muzzle_light.light_energy = 0.0
 	_muzzle_light.omni_range = 6.5
-	mount.add_child(_muzzle_light)
+	_weapon_mount.add_child(_muzzle_light)
+
+	_rebuild_weapon_viewmodel(current_weapon_id)
+
+func _rebuild_weapon_viewmodel(weapon_id: String) -> void:
+	if _weapon_mount == null:
+		return
+	if _viewmodel_root != null and is_instance_valid(_viewmodel_root):
+		_viewmodel_root.queue_free()
+		_viewmodel_root = null
+	_viewmodel_slide = null
+	_viewmodel_anim = null
+	var built: Dictionary = ModelFactory.build_weapon_viewmodel(weapon_id)
+	_viewmodel_root = built["root"] as Node3D
+	_viewmodel_slide = built["slide"] as Node3D
+	_viewmodel_anim = built["anim_player"] as AnimationPlayer
+	_weapon_mount.add_child(_viewmodel_root)
+	if _muzzle_light != null and built.has("muzzle_local"):
+		_muzzle_light.position = built["muzzle_local"] as Vector3
+	_draw_offset = -0.18
+	_slash_angle = 0.0
+	_slide_kick = 0.0
+	if _viewmodel_anim != null and _viewmodel_anim.has_animation(&"idle"):
+		_viewmodel_anim.play(&"idle")
 
 func _on_chat_focus_changed(is_open: bool) -> void:
 	_chat_blocked = is_open
@@ -125,6 +144,7 @@ func apply_server_weapon(weapon_id: String) -> void:
 	_last_server_weapon = weapon_id
 	if ZServerCatalog.get_live_weapon_ids().has(weapon_id) and weapon_id != current_weapon_id:
 		current_weapon_id = weapon_id
+		_rebuild_weapon_viewmodel(current_weapon_id)
 		GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
 
 func select_weapon(weapon_id: String) -> void:
@@ -140,6 +160,7 @@ func select_weapon(weapon_id: String) -> void:
 		GameEventBus.server_error_received.emit("%s unlocks at level %d." % [String(w.get("short", weapon_id)), int(w.get("unlock_level", 1))])
 		return
 	current_weapon_id = weapon_id
+	_rebuild_weapon_viewmodel(current_weapon_id)
 	GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
 
 func _input(event: InputEvent) -> void:
@@ -183,9 +204,18 @@ func _input(event: InputEvent) -> void:
 func _physics_process(delta: float) -> void:
 	_fire_cooldown = maxf(0.0, _fire_cooldown - delta)
 	_recoil_pitch = lerpf(_recoil_pitch, 0.0, minf(1.0, delta * 14.0))
+	_draw_offset = lerpf(_draw_offset, 0.0, minf(1.0, delta * 11.0))
+	_slash_angle = lerpf(_slash_angle, 0.0, minf(1.0, delta * 13.0))
+	_slide_kick = lerpf(_slide_kick, 0.0, minf(1.0, delta * 22.0))
 	_muzzle_light.light_energy = maxf(0.0, _muzzle_light.light_energy - delta * 26.0)
-	_viewmodel.position.z = lerpf(_viewmodel.position.z, -0.38, minf(1.0, delta * 16.0))
 	_head_pivot.rotation.x = _pitch + _recoil_pitch
+	if _weapon_mount != null:
+		var sway_x: float = sin(_bob_time * 0.5) * 0.012
+		var sway_y: float = absf(cos(_bob_time * 0.5)) * 0.010
+		_weapon_mount.position = _weapon_mount.position.lerp(_weapon_base_pos + Vector3(sway_x, _draw_offset - sway_y, 0.0), minf(1.0, delta * 16.0))
+		_weapon_mount.rotation = Vector3(_draw_offset * 1.4 - _recoil_pitch * 0.65, -_slash_angle * 1.2, _slash_angle * 0.9)
+	if _viewmodel_slide != null and is_instance_valid(_viewmodel_slide):
+		_viewmodel_slide.position.z = _slide_kick
 
 	if not is_on_floor():
 		velocity.y -= GRAVITY * delta
@@ -247,9 +277,21 @@ func _fire_weapon() -> void:
 	_fire_cooldown = (float(w.get("fire_interval_ms", 200)) + 15.0) / 1000.0
 	var max_range: float = float(w.get("max_range", 50.0))
 	_recoil_pitch += float(w.get("recoil", 0.015))
-	_viewmodel.position.z = -0.29
-	if current_weapon_id != "COMBAT_KNIFE":
-		_muzzle_light.light_energy = 4.0
+	if current_weapon_id == "COMBAT_KNIFE":
+		_slash_angle = 0.85
+		if _weapon_mount != null:
+			_weapon_mount.position.z = _weapon_base_pos.z - 0.14
+	else:
+		_muzzle_light.light_energy = 4.2
+		_slide_kick = 0.045
+		if _weapon_mount != null:
+			_weapon_mount.position.z = _weapon_base_pos.z + 0.09
+	if _viewmodel_anim != null:
+		for clip in ["fire", "slash", "attack"]:
+			if _viewmodel_anim.has_animation(clip):
+				_viewmodel_anim.stop()
+				_viewmodel_anim.play(clip)
+				break
 
 	var origin: Vector3 = _camera.global_position
 	var aim_dir: Vector3 = -_camera.global_transform.basis.z.normalized()
