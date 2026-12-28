@@ -168,12 +168,13 @@ func _on_world_snapshot(snap: Dictionary) -> void:
 		_nearest_crate = best_crate
 		GameEventBus.nearest_crate_changed.emit(_nearest_crate)
 
-	# Sync open-sector extraction zone visual marker
+	# Sync extraction zone marker only when the server actually publishes extract_zone coords
 	var open_mode: bool = bool(snap.get("open_sector_mode", false))
 	var safe_zone: bool = bool(snap.get("safe_zone", false))
-	var ex_pos: Vector3 = _dict_to_vec3(snap.get("extract_zone", {}))
+	var has_extract_zone: bool = snap.get("extract_zone") is Dictionary
+	var ex_pos: Vector3 = _dict_to_vec3(snap.get("extract_zone", {})) if has_extract_zone else Vector3.ZERO
 	var ex_rad: float = maxf(1.5, float(snap.get("extract_radius", 8.0)))
-	var ex_active: bool = open_mode and not safe_zone
+	var ex_active: bool = open_mode and not safe_zone and has_extract_zone
 	var ex_key: String = "%s|%.1f|%.1f|%.1f" % [str(ex_active), ex_pos.x, ex_pos.z, ex_rad]
 	if ex_key != _last_extract_key:
 		_last_extract_key = ex_key

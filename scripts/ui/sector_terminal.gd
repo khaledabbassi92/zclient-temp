@@ -220,7 +220,7 @@ func _refresh_header() -> void:
 		sid = "ZSERVER"
 	var tier: int = int(sec.get("sector_tier", 1))
 	var safe: bool = bool(sec.get("safe_zone", false))
-	var zone_txt: String = "SAFE ZONE" if safe else "QUARANTINE · T%d" % tier
+	var zone_txt: String = "SAFE ZONE" if safe else ("TRAINING · ZERO-LOSS" if tier == 0 else "QUARANTINE · T%d" % tier)
 	var mult: float = float(sec.get("loot_multiplier", 1.0))
 	_sector_meta_lbl.text = "%s · %s · LOOT x%.2f" % [sid.to_upper(), zone_txt, mult]
 	_cash_lbl.text = "$%d BANK  ·  $%d CARRIED" % [ZServerClient.banked_cash, ZServerClient.carried_cash]
@@ -277,7 +277,10 @@ func _render_loadout() -> void:
 		var inst_id: String = String(item.get("instance_id", ""))
 		var short_ref: String = inst_id.substr(0, 8) if inst_id != "" else item_id
 
+		var rarity: String = String(def.get("rarity", "common")).to_lower()
 		var sub_parts: Array[String] = [cat, loc]
+		if rarity != "common":
+			sub_parts.append(ZServerCatalog.get_rarity_tag(rarity))
 		if max_dur > 0:
 			sub_parts.append("DUR %d/%d" % [dur, max_dur])
 		if eq_slot != null and String(eq_slot) != "":
@@ -285,7 +288,7 @@ func _render_loadout() -> void:
 		if mods is Array and not mods.is_empty():
 			sub_parts.append("MODS: " + ", ".join(PackedStringArray(mods)))
 
-		var row := _add_row_card("%s  ×%d" % [name_txt, qty], " · ".join(sub_parts))
+		var row := _add_row_card("%s  ×%d" % [name_txt, qty], " · ".join(sub_parts), ZServerCatalog.get_rarity_color(rarity))
 		if cat == "CONSUMABLE":
 			var ubtn := _make_btn("USE", true)
 			ubtn.pressed.connect(func(): _run_cmd("/use %s" % item_id))
@@ -321,10 +324,14 @@ func _render_store() -> void:
 		var buy_p: int = int(def.get("buy_price", 0))
 		var sell_p: int = int(def.get("sell_price", 0))
 		var cat: String = String(def.get("category", "")).to_upper()
+		var rarity: String = String(def.get("rarity", "common")).to_lower()
 		var tier: int = int(def.get("min_sector_tier", 1))
+		var min_heat: int = int(def.get("min_heat_level", 0))
+		var heat_tag: String = " · H%d+" % min_heat if min_heat > 0 else ""
+		var rar_tag: String = " · %s" % ZServerCatalog.get_rarity_tag(rarity) if rarity != "common" else ""
 		var desc: String = String(def.get("description", ""))
-		var sub: String = "%s · T%d — %s" % [cat, tier, desc]
-		var row := _add_row_card(String(def.get("display_name", iid)), sub)
+		var sub: String = "%s%s · T%d%s — %s" % [cat, rar_tag, tier, heat_tag, desc]
+		var row := _add_row_card(String(def.get("display_name", iid)), sub, ZServerCatalog.get_rarity_color(rarity))
 		if buy_p > 0:
 			var bbtn := _make_btn("BUY $%d" % buy_p, true)
 			bbtn.pressed.connect(func(): _run_cmd("/shop buy %s 1" % iid))
@@ -352,8 +359,10 @@ func _render_market() -> void:
 		var def: Dictionary = ZServerCatalog.get_item(iid)
 		var qty: int = int(lst.get("quantity", 1))
 		var price: int = int(lst.get("price_cash", 0))
+		var rarity: String = String(def.get("rarity", "common")).to_lower()
+		var rar_tag: String = " · %s" % ZServerCatalog.get_rarity_tag(rarity) if rarity != "common" else ""
 		var mine: bool = String(lst.get("seller_account_id", "")) == ZServerClient.account_id
-		var row := _add_row_card("%s ×%d  —  $%d" % [String(def.get("display_name", iid)), qty, price], "ID %s · %s" % [short_id, "YOUR LISTING" if mine else "PLAYER LISTING"])
+		var row := _add_row_card("%s ×%d  —  $%d" % [String(def.get("display_name", iid)), qty, price], "ID %s%s · %s" % [short_id, rar_tag, "YOUR LISTING" if mine else "PLAYER LISTING"], ZServerCatalog.get_rarity_color(rarity))
 		if mine:
 			var cbtn := _make_btn("CANCEL", false)
 			cbtn.pressed.connect(func(): _run_cmd("/market cancel %s" % short_id))
@@ -369,7 +378,7 @@ func _render_trades() -> void:
 		_set_feedback("Trades refreshed.", COL_MUTED)
 	)
 	if ZServerClient.trade_offers.is_empty():
-		_add_empty("No trade offers. Use /trade offer <user> <cash> [req_cash] [item|none] [req_item|none].")
+		_add_empty("No trade offers. Use /trade offer <user> <cash> [req_cash] [item|none] [req_item|none] or /pay <user> <amount> [banked|carried].")
 		return
 	for raw in ZServerClient.trade_offers:
 		if not (raw is Dictionary):
@@ -436,6 +445,12 @@ func _render_profile_and_sectors() -> void:
 		w_parts.append("%s %s" % [String(wd.get("short", wid)), "✓" if ok else "L%d" % int(wd.get("unlock_level", 1))])
 	_add_row_card("ARMORY CLEARANCE", "  ·  ".join(w_parts))
 
+	_add_quick_btn("REFRESH RECORDS", func():
+		ZServerClient.fetch_records()
+		_set_feedback("Run Heat records refreshed.", COL_MUTED)
+	)
+	_add_quick_btn("CHAT /records", func(): _run_cmd("/records"))
+
 	var sectors: Array = ZServerCatalog.get_all_sectors()
 	if sectors.is_empty():
 		_add_empty("Sector directory unavailable.")
@@ -448,11 +463,13 @@ func _render_profile_and_sectors() -> void:
 		var sid: String = String(sec.get("id", ""))
 		var dname: String = String(sec.get("display_name", sid))
 		var tier: int = int(sec.get("tier", 0))
+		var zkind: String = String(sec.get("zone_kind", ""))
 		var mult: float = float(sec.get("loot_multiplier", 0.0))
 		var req_key: Variant = sec.get("entry_key_item_id", null)
 		var key_txt: String = " · Key: %s" % String(req_key) if req_key != null and String(req_key) != "" else ""
 		var desc: String = String(sec.get("description", ""))
-		var row := _add_row_card(dname, "T%d · Loot x%.2f%s — %s" % [tier, mult, key_txt, desc])
+		var tier_txt: String = "SAFE" if zkind == "safe_zone" else ("TRAINING" if tier == 0 else "T%d" % tier)
+		var row := _add_row_card(dname, "%s · Loot x%.2f%s — %s" % [tier_txt, mult, key_txt, desc])
 		var ibtn := _make_btn("INFO", false)
 		ibtn.pressed.connect(func(): _run_cmd("/sector info %s" % sid))
 		row.add_child(ibtn)
@@ -478,6 +495,25 @@ func _render_profile_and_sectors() -> void:
 				swbtn.pressed.connect(func(): _run_cmd("/sector set %s" % sid))
 				row.add_child(swbtn)
 
+	if not ZServerClient.sector_records.is_empty():
+		var rank_idx: int = 0
+		for raw_rec in ZServerClient.sector_records:
+			if not (raw_rec is Dictionary) or rank_idx >= 5:
+				continue
+			rank_idx += 1
+			var rec: Dictionary = raw_rec
+			_add_row_card(
+				"RECORD #%d  ·  %s  (%s)" % [rank_idx, String(rec.get("username", "unknown")), String(rec.get("sector_id", "")).to_upper()],
+				"Best Heat H%d (%.0f) · Best Exfil $%d · %d bosses · %d extracts" % [
+					int(rec.get("best_heat_level", 0)),
+					float(rec.get("best_heat_score", 0.0)),
+					int(rec.get("best_exfil_cash", 0)),
+					int(rec.get("total_boss_kills", 0)),
+					int(rec.get("total_extracts", 0)),
+				],
+				COL_GOLD if rank_idx == 1 else COL_TEXT
+			)
+
 func _add_quick_btn(text: String, cb: Callable) -> void:
 	var btn := _make_btn(text, false)
 	btn.custom_minimum_size = Vector2(0, 28)
@@ -492,7 +528,7 @@ func _add_empty(msg: String) -> void:
 	lbl.modulate = COL_DIM
 	_list_box.add_child(lbl)
 
-func _add_row_card(title_txt: String, sub_txt: String) -> HBoxContainer:
+func _add_row_card(title_txt: String, sub_txt: String, title_col: Color = COL_TEXT) -> HBoxContainer:
 	var card := PanelContainer.new()
 	card.add_theme_stylebox_override("panel", _make_style(COL_SURFACE, COL_BORDER_DIM, 2, 12, 8))
 	var row := HBoxContainer.new()
@@ -507,7 +543,7 @@ func _add_row_card(title_txt: String, sub_txt: String) -> HBoxContainer:
 	var t := Label.new()
 	t.text = title_txt
 	t.add_theme_font_size_override("font_size", 13)
-	t.modulate = COL_TEXT
+	t.modulate = title_col
 	v.add_child(t)
 
 	var s := Label.new()

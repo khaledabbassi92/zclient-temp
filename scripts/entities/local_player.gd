@@ -123,12 +123,12 @@ func apply_server_weapon(weapon_id: String) -> void:
 	if weapon_id == "" or weapon_id == _last_server_weapon:
 		return
 	_last_server_weapon = weapon_id
-	if ZServerCatalog.WEAPONS.has(weapon_id) and weapon_id != current_weapon_id:
+	if ZServerCatalog.get_live_weapon_ids().has(weapon_id) and weapon_id != current_weapon_id:
 		current_weapon_id = weapon_id
 		GameEventBus.local_player_weapon_changed.emit(current_weapon_id)
 
 func select_weapon(weapon_id: String) -> void:
-	if not ZServerCatalog.WEAPONS.has(weapon_id) or weapon_id == current_weapon_id:
+	if not ZServerCatalog.get_live_weapon_ids().has(weapon_id) or weapon_id == current_weapon_id:
 		return
 	var w: Dictionary = ZServerCatalog.get_weapon(weapon_id)
 	var unlocked: bool = ZServerCatalog.is_weapon_unlocked(

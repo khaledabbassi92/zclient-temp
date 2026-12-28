@@ -27,6 +27,7 @@ var server_instances: Array = []
 var owned_items: Array = []
 var trade_offers: Array = []
 var market_listings: Array = []
+var sector_records: Array = []
 
 var _socket: WebSocketPeer = WebSocketPeer.new()
 var _crypto: Crypto = Crypto.new()
@@ -47,6 +48,7 @@ var _http_wallet: HTTPRequest
 var _http_items: HTTPRequest
 var _http_trades: HTTPRequest
 var _http_market: HTTPRequest
+var _http_records: HTTPRequest
 
 func _ready() -> void:
 	_http_health = _make_http("HttpHealth", _on_health_done)
@@ -58,6 +60,7 @@ func _ready() -> void:
 	_http_items = _make_http("HttpItems", _on_items_done)
 	_http_trades = _make_http("HttpTrades", _on_trades_done)
 	_http_market = _make_http("HttpMarket", _on_market_done)
+	_http_records = _make_http("HttpRecords", _on_records_done)
 	set_process(true)
 
 func _make_http(node_name: String, cb: Callable) -> HTTPRequest:
@@ -118,6 +121,13 @@ func fetch_market() -> void:
 	_http_market.cancel_request()
 	_http_market.request(url)
 
+func fetch_records(sector_id: String = "", limit: int = 10) -> void:
+	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/api/v1/records?limit=%d" % clampi(limit, 1, 100)
+	if sector_id.strip_edges() != "":
+		url += "&sector_id=" + sector_id.strip_edges().uri_encode()
+	_http_records.cancel_request()
+	_http_records.request(url)
+
 func fetch_me() -> void:
 	if token == "":
 		return
@@ -133,6 +143,7 @@ func refresh_sector_state() -> void:
 	fetch_items()
 	fetch_trades()
 	fetch_market()
+	fetch_records()
 
 func find_live_server(server_id: String) -> Dictionary:
 	for raw in server_instances:
@@ -246,6 +257,14 @@ func _on_market_done(result: int, code: int, _headers: PackedStringArray, body: 
 		market_listings = parsed["listings"]
 		GameEventBus.sector_data_updated.emit("market", parsed)
 
+func _on_records_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and parsed.get("records") is Array:
+		sector_records = parsed["records"]
+		GameEventBus.sector_data_updated.emit("records", parsed)
+
 func _on_auth_http_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	var text: String = body.get_string_from_utf8()
 	var parsed: Variant = JSON.parse_string(text)
@@ -316,6 +335,7 @@ func disconnect_ws(clear_session: bool = false) -> void:
 		owned_items.clear()
 		trade_offers.clear()
 		market_listings.clear()
+		sector_records.clear()
 	_set_state(ConnState.DISCONNECTED, "Disconnected")
 
 func is_ready_for_gameplay() -> bool:
@@ -515,13 +535,16 @@ func _handle_packet(raw: String) -> void:
 		"wallet_update":
 			banked_cash = int(msg.get("banked_cash", banked_cash))
 			carried_cash = int(msg.get("carried_cash", carried_cash))
+			var reason: String = String(msg.get("reason", ""))
 			GameEventBus.wallet_updated.emit(
 				banked_cash,
 				carried_cash,
 				int(msg.get("delta_banked", 0)),
 				int(msg.get("delta_carried", 0)),
-				String(msg.get("reason", ""))
+				reason
 			)
+			if reason == "extract":
+				fetch_records()
 		"loot_drop":
 			GameEventBus.loot_dropped.emit(
 				String(msg.get("item_id", "")),

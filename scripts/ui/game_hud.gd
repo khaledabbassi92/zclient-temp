@@ -835,12 +835,15 @@ func _on_snapshot(snap: Dictionary) -> void:
 
 	var open_sector: bool = bool(snap.get("open_sector_mode", false))
 	var safe_zone: bool = bool(snap.get("safe_zone", false))
+	var sector_tier: int = int(snap.get("sector_tier", 1))
 	var threat: int = int(snap.get("threat_level", snap.get("wave_number", 0)))
 	var wave: int = int(snap.get("wave_number", 0))
 	var phase_raw: String = String(snap.get("phase", "lobby")).to_lower()
 	var remaining: int = int(ceil(maxf(0.0, float(snap.get("phase_remaining_secs", 0.0)))))
 	if safe_zone:
 		_wave_label.text = "SAFE ZONE"
+	elif open_sector and sector_tier == 0:
+		_wave_label.text = "TRAINING · ZERO-LOSS"
 	elif open_sector:
 		_wave_label.text = "THREAT %d · OPEN SECTOR" % maxi(1, threat)
 	elif phase_raw == "intermission" and remaining > 0:
@@ -870,6 +873,11 @@ func _on_snapshot(snap: Dictionary) -> void:
 		meta_parts.append("MUTATIONS: %s" % ", ".join(PackedStringArray(muts)))
 	for p in snap.get("players", []):
 		if p is Dictionary and String(p.get("account_id", "")) == ZServerClient.account_id:
+			var heat_val: float = float(p.get("heat", 0.0))
+			var heat_lvl: int = int(p.get("heat_level", 0))
+			var greed_mult: float = float(p.get("greed_multiplier", 1.0))
+			if not safe_zone and (heat_lvl > 0 or heat_val >= 1.0):
+				meta_parts.append("HEAT H%d (%.0f) · x%.2f LOOT" % [heat_lvl, heat_val, greed_mult])
 			var filter_until: int = int(p.get("bio_filter_until_ms", 0))
 			var approx_sim_ms: int = int(round(float(_last_tick) * 1000.0 / maxf(1.0, float(ZServerClient.tick_rate_hz))))
 			if filter_until > approx_sim_ms:
@@ -902,13 +910,24 @@ func _on_combat_result(hit: Dictionary, xp: Variant) -> void:
 		return
 	_hit_flash = 1.0
 	_hit_headshot = bool(hit.get("headshot", false))
+	var heat_up: bool = bool(hit.get("heat_level_up", false))
+	var boss_kill: bool = bool(hit.get("is_boss", false)) and bool(hit.get("killed", false))
 	if xp is Dictionary:
 		var gained: int = int(xp.get("granted_xp", 0))
 		var leveled: bool = bool(xp.get("leveled_up", false))
 		if leveled:
 			_show_toast("LEVEL %d REACHED  (+%d XP)" % [int(xp.get("new_level", 1)), gained], COL_HEADSHOT, 4.5)
+			return
+		elif boss_kill:
+			_show_toast("BOSS ELIMINATED  (+%d XP)" % gained, Color(1.0, 0.62, 0.24, 1.0), 4.5)
+			return
+		elif heat_up:
+			_show_toast("HEAT H%d · x%.2f LOOT" % [int(hit.get("heat_level", 1)), float(hit.get("heat_loot_mult", 1.0))], Color(1.0, 0.56, 0.28, 1.0), 3.8)
+			return
 		elif gained > 0:
 			_show_toast("+%d XP" % gained, COL_TEXT, 2.2)
+	elif heat_up:
+		_show_toast("HEAT H%d · x%.2f LOOT" % [int(hit.get("heat_level", 1)), float(hit.get("heat_loot_mult", 1.0))], Color(1.0, 0.56, 0.28, 1.0), 3.8)
 
 func _on_wallet_updated(banked: int, carried: int, _db: int, _dc: int, _reason: String) -> void:
 	if _cash_label != null:
@@ -921,12 +940,15 @@ func _on_wallet_updated(banked: int, carried: int, _db: int, _dc: int, _reason: 
 				risk_suffix = " (-$%d risk)" % at_risk
 		_cash_label.text = "$%d carried%s · $%d bank" % [carried, risk_suffix, banked]
 
-func _on_loot_dropped(_item_id: String, display_name: String, qty: int, cash: int, bag_full: bool) -> void:
+func _on_loot_dropped(item_id: String, display_name: String, qty: int, cash: int, bag_full: bool) -> void:
 	if bag_full:
 		_show_toast("BAG FULL — missed %dx %s" % [qty, display_name], COL_RED_BRIGHT, 4.5)
 	else:
+		var rarity: String = ZServerCatalog.get_item_rarity(item_id)
+		var rtag: String = "[%s] " % ZServerCatalog.get_rarity_tag(rarity) if rarity != "common" else ""
+		var col: Color = ZServerCatalog.get_rarity_color(rarity) if rarity != "common" else COL_HEADSHOT
 		var extra: String = "  +$%d" % cash if cash > 0 else ""
-		_show_toast("+%dx %s%s" % [qty, display_name, extra], COL_HEADSHOT, 4.0)
+		_show_toast("%s+%dx %s%s" % [rtag, qty, display_name, extra], col, 4.2)
 
 func _on_death_summary(_mode: String, carried_lost: int, repair_fee: int, items_lost: Array, dur_lost: int) -> void:
 	var items_txt: String = " · -%d bag stack(s)" % items_lost.size() if not items_lost.is_empty() else ""
@@ -936,8 +958,16 @@ func _on_death_summary(_mode: String, carried_lost: int, repair_fee: int, items_
 	_show_toast(note, COL_RED_BRIGHT, 5.5)
 
 func _on_crate_claimed(cid: int, cash: int, item_id: Variant, qty: int) -> void:
-	var extra: String = " · +%dx %s" % [qty, String(item_id)] if item_id != null and String(item_id) != "" else ""
-	_show_toast("CRATE #%d: +$%d%s" % [cid, cash, extra], COL_HEADSHOT, 4.5)
+	var col: Color = COL_HEADSHOT
+	var extra: String = ""
+	if item_id != null and String(item_id) != "":
+		var iid: String = String(item_id)
+		var rarity: String = ZServerCatalog.get_item_rarity(iid)
+		var rtag: String = "[%s] " % ZServerCatalog.get_rarity_tag(rarity) if rarity != "common" else ""
+		if rarity != "common":
+			col = ZServerCatalog.get_rarity_color(rarity)
+		extra = " · %s+%dx %s" % [rtag, qty, iid]
+	_show_toast("CRATE #%d: +$%d%s" % [cid, cash, extra], col, 4.5)
 
 func _on_nearest_crate_changed(info: Dictionary) -> void:
 	if info.is_empty():

@@ -142,6 +142,26 @@ static func get_archetype_visual(archetype_id: String) -> Dictionary:
 static func get_item(item_id: String) -> Dictionary:
 	return _live_items.get(item_id, {})
 
+static func get_item_rarity(item_id: String) -> String:
+	var item: Dictionary = get_item(item_id)
+	return String(item.get("rarity", "common")).to_lower()
+
+static func get_rarity_tag(rarity: String) -> String:
+	match rarity.to_lower():
+		"uncommon": return "UNCOMMON"
+		"rare": return "RARE"
+		"epic": return "EPIC"
+		"mythic": return "MYTHIC"
+		_: return "COMMON"
+
+static func get_rarity_color(rarity: String) -> Color:
+	match rarity.to_lower():
+		"uncommon": return Color(0.42, 0.84, 0.56, 1.0)
+		"rare": return Color(0.42, 0.68, 0.98, 1.0)
+		"epic": return Color(0.78, 0.48, 0.98, 1.0)
+		"mythic": return Color(1.0, 0.62, 0.24, 1.0)
+		_: return Color(0.94, 0.91, 0.88, 1.0)
+
 static func get_all_items() -> Array:
 	return _live_items_list
 
