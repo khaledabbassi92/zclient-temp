@@ -8,8 +8,12 @@ const ZOMBIE_SCENE: PackedScene = preload("res://scenes/entities/zombie_entity.t
 var entities_root: Node3D = null
 var local_player: CharacterBody3D = null
 
+const MAX_ZOMBIE_POOL: int = 28
+const MAX_NEW_ZOMBIES_PER_TICK: int = 4
+
 var _remote_players: Dictionary = {} # account_id -> RemotePlayer
 var _zombies: Dictionary = {}        # entity_id (int) -> ZombieEntity
+var _zombie_pool: Array[Node3D] = [] # inactive pooled ZombieEntity nodes
 var _crates: Dictionary = {}         # crate_id (int) -> SupplyCrateEntity
 var _last_local_hp: float = 100.0
 var _latest_phase: String = "lobby"
@@ -33,11 +37,15 @@ func clear_entities() -> void:
 	for z in _zombies.values():
 		if is_instance_valid(z):
 			z.queue_free()
+	for zp in _zombie_pool:
+		if is_instance_valid(zp):
+			zp.queue_free()
 	for c in _crates.values():
 		if is_instance_valid(c):
 			c.queue_free()
 	_remote_players.clear()
 	_zombies.clear()
+	_zombie_pool.clear()
 	_crates.clear()
 	_last_local_hp = 100.0
 	_latest_phase = "lobby"
@@ -96,11 +104,18 @@ func _on_world_snapshot(snap: Dictionary) -> void:
 			node.queue_free()
 		_remote_players.erase(pid)
 
-	# Sync zombies in O(N) & track nearest threat for HorrorAudio
+	# Sync zombies in O(N) with pooling, spawn-rate cap, and LOD culling for low-end PCs
 	var zombies: Array = snap.get("zombies", [])
 	var seen_zombies: Dictionary = {}
 	var nearest_dist: float = 999.0
 	var local_pos: Vector3 = local_player.global_position if is_instance_valid(local_player) else Vector3.ZERO
+	var cam_fwd := Vector3(0.0, 0.0, -1.0)
+	if is_instance_valid(local_player):
+		cam_fwd = -local_player.global_transform.basis.z
+		cam_fwd.y = 0.0
+		if cam_fwd.length_squared() > 0.0001:
+			cam_fwd = cam_fwd.normalized()
+	var spawned_this_tick: int = 0
 
 	for z_var in zombies:
 		if not (z_var is Dictionary):
@@ -110,20 +125,37 @@ func _on_world_snapshot(snap: Dictionary) -> void:
 		if zid < 0:
 			continue
 		seen_zombies[zid] = true
+		var is_new: bool = not (_zombies.has(zid) and is_instance_valid(_zombies[zid]))
+		if is_new and _zombie_pool.is_empty() and spawned_this_tick >= MAX_NEW_ZOMBIES_PER_TICK:
+			continue
+		if is_new and _zombie_pool.is_empty():
+			spawned_this_tick += 1
 		var znode: Node3D = _sync_zombie(zid, z)
 		if znode != null:
-			var d: float = znode.global_position.distance_to(local_pos)
+			var to_z: Vector3 = znode.global_position - local_pos
+			var d: float = to_z.length()
 			if d < nearest_dist:
 				nearest_dist = d
+			var behind: bool = false
+			if d > 2.5:
+				var flat := Vector3(to_z.x, 0.0, to_z.z)
+				if flat.length_squared() > 0.0001:
+					behind = flat.normalized().dot(cam_fwd) < -0.25
+			if znode.has_method("set_render_lod"):
+				znode.call("set_render_lod", d, behind)
 
 	var remove_zids: Array[int] = []
 	for zid in _zombies.keys():
 		if not seen_zombies.has(zid):
 			remove_zids.append(zid)
 	for zid in remove_zids:
-		var znode: Node = _zombies[zid]
+		var znode: Node3D = _zombies[zid]
 		if is_instance_valid(znode):
-			znode.queue_free()
+			if _zombie_pool.size() < MAX_ZOMBIE_POOL and znode.has_method("reset_for_pool"):
+				znode.call("reset_for_pool")
+				_zombie_pool.append(znode)
+			else:
+				znode.queue_free()
 		_zombies.erase(zid)
 
 	# Sync live supply crates using server-configured claim distance
@@ -221,6 +253,20 @@ func _sync_zombie(zid: int, z: Dictionary) -> Node3D:
 	var node: Node3D
 	if _zombies.has(zid) and is_instance_valid(_zombies[zid]):
 		node = _zombies[zid]
+	elif not _zombie_pool.is_empty():
+		node = _zombie_pool.pop_back()
+		if is_instance_valid(node):
+			if node.has_method("activate_from_pool"):
+				node.call("activate_from_pool", zid)
+			else:
+				node.name = "Zombie_%d" % zid
+				node.visible = true
+			_zombies[zid] = node
+		else:
+			node = ZOMBIE_SCENE.instantiate()
+			node.name = "Zombie_%d" % zid
+			entities_root.add_child(node)
+			_zombies[zid] = node
 	else:
 		node = ZOMBIE_SCENE.instantiate()
 		node.name = "Zombie_%d" % zid

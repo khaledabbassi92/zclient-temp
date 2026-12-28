@@ -4,17 +4,46 @@ extends RefCounted
 ## Also checks res://assets/models/... first so dropping in real .glb files from
 ## Blender/Mixamo/Sketchfab overrides these placeholders with zero code changes.
 
+static var _glb_cache: Dictionary = {} # res_path -> PackedScene or null
+static var _zombie_lib_cache: Dictionary = {} # key -> AnimationLibrary
+static var _optimized_mats: Dictionary = {} # material instance_id -> true
+
 static func try_load_glb(res_path: String) -> Node3D:
-	if not ResourceLoader.exists(res_path):
+	var packed: PackedScene = null
+	if _glb_cache.has(res_path):
+		packed = _glb_cache[res_path] as PackedScene
+	else:
+		if ResourceLoader.exists(res_path):
+			var res: Resource = load(res_path)
+			if res is PackedScene:
+				packed = res as PackedScene
+		_glb_cache[res_path] = packed
+	if packed == null:
 		return null
-	var packed: Resource = load(res_path)
-	if packed is PackedScene:
-		var inst: Node = (packed as PackedScene).instantiate()
-		if inst is Node3D:
-			return inst as Node3D
-		if inst != null:
-			inst.queue_free()
+	var inst: Node = packed.instantiate()
+	if inst is Node3D:
+		return inst as Node3D
+	if inst != null:
+		inst.queue_free()
 	return null
+
+static func _optimize_entity_glb(node: Node) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var m: Mesh = mi.mesh
+		if m != null:
+			for si in range(m.get_surface_count()):
+				var mat: Material = mi.get_surface_override_material(si)
+				if mat == null:
+					mat = m.surface_get_material(si)
+				if mat is BaseMaterial3D:
+					var mid: int = mat.get_instance_id()
+					if not _optimized_mats.has(mid):
+						_optimized_mats[mid] = true
+						(mat as BaseMaterial3D).cull_mode = BaseMaterial3D.CULL_BACK
+	for ch in node.get_children():
+		_optimize_entity_glb(ch)
 
 static func find_animation_player(node: Node) -> AnimationPlayer:
 	if node is AnimationPlayer:
@@ -122,6 +151,7 @@ static func build_zombie_rig(archetype_id: String) -> Dictionary:
 	var glb_path: String = "res://assets/models/zombies/%s.glb" % archetype_id.to_lower()
 	var custom: Node3D = try_load_glb(glb_path)
 	if custom != null:
+		_optimize_entity_glb(custom)
 		return {
 			"root": custom,
 			"anim_player": find_animation_player(custom),
@@ -324,6 +354,10 @@ static func build_operator_rig() -> Dictionary:
 static func _build_zombie_animations(hips_y: float, crouched: bool) -> AnimationPlayer:
 	var ap := AnimationPlayer.new()
 	ap.name = "AnimationPlayer"
+	var cache_key: String = "%.3f|%s" % [hips_y, str(crouched)]
+	if _zombie_lib_cache.has(cache_key):
+		ap.add_animation_library(&"", _zombie_lib_cache[cache_key] as AnimationLibrary)
+		return ap
 	var lib := AnimationLibrary.new()
 	var hunch: float = -0.28 if crouched else -0.14
 
@@ -382,6 +416,7 @@ static func _build_zombie_animations(hips_y: float, crouched: bool) -> Animation
 	_track_vec3(death, "Hips:rotation", [0.0, 0.40], [Vector3.ZERO, Vector3(-PI * 0.48, 0.12, 0.08)])
 	lib.add_animation(&"death", death)
 
+	_zombie_lib_cache[cache_key] = lib
 	ap.add_animation_library(&"", lib)
 	return ap
 

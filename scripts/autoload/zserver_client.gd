@@ -374,9 +374,17 @@ func _process(delta: float) -> void:
 				"token": token,
 				"client_version": AppConfig.client_version,
 			})
-		while _socket.get_available_packet_count() > 0:
-			var pkt: PackedByteArray = _socket.get_packet()
-			_handle_packet(pkt.get_string_from_utf8())
+		var latest_snapshot_raw: String = ""
+		var drained: int = 0
+		while _socket.get_available_packet_count() > 0 and drained < 64:
+			drained += 1
+			var pkt_str: String = _socket.get_packet().get_string_from_utf8()
+			if pkt_str.contains('"type":"world_snapshot"') or pkt_str.contains('"type": "world_snapshot"'):
+				latest_snapshot_raw = pkt_str
+			else:
+				_handle_packet(pkt_str)
+		if latest_snapshot_raw != "":
+			_handle_packet(latest_snapshot_raw)
 		if state == ConnState.CONNECTED:
 			_ping_timer += delta
 			if _ping_timer >= 2.5:

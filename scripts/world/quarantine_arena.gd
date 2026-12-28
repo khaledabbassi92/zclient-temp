@@ -154,7 +154,8 @@ func _build_lights() -> void:
 		l.position = bpos
 		l.light_color = Color(0.95, 0.14, 0.16) if i < 4 else Color(0.88, 0.80, 0.76)
 		l.light_energy = 2.0 if i < 4 else 1.5
-		l.omni_range = 20.0
+		l.omni_range = 13.5
+		l.shadow_enabled = false
 		add_child(l)
 		_flicker_lights.append(l)
 

@@ -38,6 +38,7 @@ var _muzzle_light: OmniLight3D
 var _draw_offset: float = 0.0
 var _slash_angle: float = 0.0
 var _slide_kick: float = 0.0
+var _fire_buffered: bool = false
 var _weapon_base_pos := Vector3(0.24, -0.22, -0.34)
 
 func _ready() -> void:
@@ -88,6 +89,7 @@ func _build_rig() -> void:
 	_muzzle_light.light_color = Color(1.0, 0.55, 0.24)
 	_muzzle_light.light_energy = 0.0
 	_muzzle_light.omni_range = 6.5
+	_muzzle_light.shadow_enabled = false
 	_weapon_mount.add_child(_muzzle_light)
 
 	_rebuild_weapon_viewmodel(current_weapon_id)
@@ -167,12 +169,14 @@ func _input(event: InputEvent) -> void:
 	if input_blocked:
 		return
 
-	# Re-capture mouse immediately on any left click if focus slipped
+	# Re-capture mouse immediately on any left click if focus slipped,
+	# and buffer fire presses so brief frame spikes never drop a click.
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 			get_viewport().set_input_as_handled()
 			return
+		_fire_buffered = true
 
 	# Always process mouse look directly in _input so zombies/Area3Ds can never eat it.
 	# Player can still look around while downed so the mouse never feels frozen.
@@ -236,9 +240,11 @@ func _physics_process(delta: float) -> void:
 		if Input.is_action_just_pressed("jump") and is_on_floor():
 			velocity.y = JUMP_VELOCITY
 
-		if Input.is_action_pressed("fire") and _fire_cooldown <= 0.0:
+		if (Input.is_action_pressed("fire") or _fire_buffered) and _fire_cooldown <= 0.0:
+			_fire_buffered = false
 			_fire_weapon()
 	else:
+		_fire_buffered = false
 		velocity.x = move_toward(velocity.x, 0.0, 22.0 * delta)
 		velocity.z = move_toward(velocity.z, 0.0, 22.0 * delta)
 
@@ -296,6 +302,7 @@ func _fire_weapon() -> void:
 	var origin: Vector3 = _camera.global_position
 	var aim_dir: Vector3 = -_camera.global_transform.basis.z.normalized()
 	var query := PhysicsRayQueryParameters3D.create(origin, origin + aim_dir * max_range)
+	query.collision_mask = 3
 	query.collide_with_areas = true
 	query.collide_with_bodies = true
 	query.exclude = [get_rid()]

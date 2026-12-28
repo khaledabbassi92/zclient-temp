@@ -26,6 +26,7 @@ var _last_pos: Vector3 = Vector3.ZERO
 var _last_attack_ms: int = -1
 var _last_snap_ms: int = 0
 var _smooth_speed: float = 0.0
+var _rallied: bool = false
 
 func _ready() -> void:
 	_build_nodes()
@@ -51,12 +52,16 @@ func _build_nodes() -> void:
 	_rally_ring.mesh = _shared_rally_mesh
 	_rally_ring.position = Vector3(0, 0.08, 0)
 	_rally_ring.visible = false
+	_rally_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_rally_ring.material_override = _shared_rally_mat
 	add_child(_rally_ring)
 
-	# input_ray_pickable=false & monitoring=false keeps hit raycasts fast and mouse-safe
+	# input_ray_pickable=false & monitoring=false keeps hit raycasts fast and mouse-safe.
+	# Layer 2 isolates hitboxes from LocalPlayer move_and_slide (layer 1).
 	_hitbox_body = Area3D.new()
 	_hitbox_body.name = "HitboxBody"
+	_hitbox_body.collision_layer = 2
+	_hitbox_body.collision_mask = 0
 	_hitbox_body.input_ray_pickable = false
 	_hitbox_body.monitoring = false
 	_hitbox_body.monitorable = true
@@ -65,6 +70,8 @@ func _build_nodes() -> void:
 
 	_hitbox_head = Area3D.new()
 	_hitbox_head.name = "HitboxHead"
+	_hitbox_head.collision_layer = 2
+	_hitbox_head.collision_mask = 0
 	_hitbox_head.input_ray_pickable = false
 	_hitbox_head.monitoring = false
 	_hitbox_head.monitorable = true
@@ -76,6 +83,8 @@ func _build_nodes() -> void:
 	_hp_label.font_size = 24
 	_hp_label.outline_size = 2
 	_hp_label.pixel_size = 0.0045
+	_hp_label.shaded = false
+	_hp_label.double_sided = false
 	add_child(_hp_label)
 
 	_anim_bridge = AnimationBridge.new()
@@ -193,6 +202,7 @@ func apply_snapshot(z: Dictionary, blend_factor: float) -> void:
 	var max_i: int = int(round(max_hp))
 	var rallied: bool = bool(z.get("rallied", false))
 
+	_rallied = rallied
 	_rally_ring.visible = rallied
 	_anim_bridge.set_rallied(rallied)
 	if hp_i != _last_hp_int or max_i != _last_max_hp_int:
@@ -200,6 +210,49 @@ func apply_snapshot(z: Dictionary, blend_factor: float) -> void:
 		_last_max_hp_int = max_i
 		_hp_label.text = "%d/%d" % [hp_i, max_i]
 		_hp_label.modulate = Color(0.95, 0.24, 0.24) if hp < max_hp * 0.4 else Color(0.86, 0.84, 0.82)
+
+func set_render_lod(dist: float, behind_camera: bool) -> void:
+	if _hp_label != null:
+		_hp_label.visible = (dist <= 22.0 and not behind_camera)
+	if _rally_ring != null:
+		_rally_ring.visible = (_rallied and dist <= 28.0)
+	if _anim_bridge != null:
+		_anim_bridge.set_lod(dist, behind_camera)
+
+func reset_for_pool() -> void:
+	entity_id = -1
+	_initialized = false
+	_last_hp_int = -1
+	_last_max_hp_int = -1
+	_last_attack_ms = -1
+	_last_snap_ms = 0
+	_smooth_speed = 0.0
+	_rallied = false
+	if _hitbox_body != null:
+		_hitbox_body.monitorable = false
+		_hitbox_body.set_meta("entity_id", -1)
+	if _hitbox_head != null:
+		_hitbox_head.monitorable = false
+		_hitbox_head.set_meta("entity_id", -1)
+	if _rally_ring != null:
+		_rally_ring.visible = false
+	if _hp_label != null:
+		_hp_label.visible = false
+	if _anim_bridge != null:
+		_anim_bridge.pause_for_pool()
+	visible = false
+	process_mode = Node.PROCESS_MODE_DISABLED
+
+func activate_from_pool(zid: int) -> void:
+	name = "Zombie_%d" % zid
+	process_mode = Node.PROCESS_MODE_INHERIT
+	visible = true
+	if _hitbox_body != null:
+		_hitbox_body.monitorable = true
+	if _hitbox_head != null:
+		_hitbox_head.monitorable = true
+	if _anim_bridge != null:
+		_anim_bridge.set_alive(true)
 
 func trigger_hit_feedback(headshot: bool, killed: bool) -> void:
 	if killed:
