@@ -787,7 +787,7 @@ func _set_pause_open(open: bool) -> void:
 func _disconnect_to_menu() -> void:
 	AppConfig.save_settings()
 	WorldSyncManager.clear_entities()
-	ZServerClient.disconnect_ws(true)
+	ZServerClient.disconnect_ws(not AppConfig.remember_session)
 	get_tree().change_scene_to_file("res://scenes/main_menu.tscn")
 
 func _process(delta: float) -> void:

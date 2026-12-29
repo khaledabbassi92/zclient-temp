@@ -5,6 +5,7 @@ extends Node
 signal connection_state_changed(state: String, detail: String)
 signal auth_succeeded(card: Dictionary, server_id: String, tick_rate_hz: int, resumed: bool)
 signal auth_failed(reason: String)
+signal session_checked(valid: bool, username: String, offline: bool)
 signal health_checked(ok: bool, info: Dictionary)
 signal servers_listed(servers: Array)
 signal kicked(reason: String)

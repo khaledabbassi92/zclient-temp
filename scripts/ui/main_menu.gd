@@ -52,6 +52,11 @@ var _health_dot: ColorRect
 var _health_label: Label
 
 # Play tab
+var _form_box: VBoxContainer
+var _session_box: VBoxContainer
+var _session_user_label: Label
+var _session_deploy_btn: Button
+var _remember_toggle: CheckButton
 var _user_input: LineEdit
 var _pass_input: LineEdit
 var _status_label: Label
@@ -59,6 +64,7 @@ var _deploy_btn: Button
 var _mode_btn: Button
 var _play_server_line: Label
 var _play_reconnect_btn: Button
+var _session_verified: bool = false
 
 # Server tab
 var _srv_state_dot: ColorRect
@@ -95,8 +101,14 @@ func _ready() -> void:
 	GameEventBus.servers_listed.connect(_on_servers_listed)
 	GameEventBus.rtt_updated.connect(_on_rtt_updated)
 	GameEventBus.auth_failed.connect(_on_auth_failed)
+	GameEventBus.session_checked.connect(_on_session_checked)
 	GameEventBus.connection_state_changed.connect(_on_conn_state)
 	GameEventBus.auth_succeeded.connect(_on_auth_succeeded)
+	if AppConfig.saved_username != "":
+		_user_input.text = AppConfig.saved_username
+	if AppConfig.remember_session and AppConfig.saved_token != "":
+		_status_label.modulate = COL_MUTED
+		_status_label.text = "Restoring session for %s..." % AppConfig.saved_username
 	_refresh_server_status()
 
 func _build_ui() -> void:
@@ -260,33 +272,72 @@ func _build_play_tab() -> Control:
 	card.custom_minimum_size = Vector2(440, 0)
 	col.add_child(card)
 
-	var form := VBoxContainer.new()
-	form.add_theme_constant_override("separation", 10)
-	card.add_child(form)
+	var card_col := VBoxContainer.new()
+	card_col.add_theme_constant_override("separation", 10)
+	card.add_child(card_col)
 
-	form.add_child(_make_caption("OPERATOR USERNAME"))
+	_session_box = VBoxContainer.new()
+	_session_box.visible = false
+	_session_box.add_theme_constant_override("separation", 12)
+	card_col.add_child(_session_box)
+
+	_session_box.add_child(_make_caption("SAVED SESSION"))
+	_session_user_label = Label.new()
+	_session_user_label.text = ""
+	_session_user_label.add_theme_font_size_override("font_size", 20)
+	_session_user_label.modulate = COL_TEXT
+	_session_box.add_child(_session_user_label)
+
+	var sbtn_row := HBoxContainer.new()
+	sbtn_row.add_theme_constant_override("separation", 10)
+	_session_deploy_btn = Button.new()
+	_session_deploy_btn.text = "DEPLOY"
+	_session_deploy_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_session_deploy_btn.custom_minimum_size = Vector2(0, 44)
+	_style_primary_btn(_session_deploy_btn)
+	_session_deploy_btn.pressed.connect(_on_saved_deploy_pressed)
+	sbtn_row.add_child(_session_deploy_btn)
+
+	var logout_btn := Button.new()
+	logout_btn.text = "LOG OUT"
+	logout_btn.custom_minimum_size = Vector2(120, 44)
+	_style_secondary_btn(logout_btn)
+	logout_btn.pressed.connect(_on_logout_pressed)
+	sbtn_row.add_child(logout_btn)
+	_session_box.add_child(sbtn_row)
+
+	_form_box = VBoxContainer.new()
+	_form_box.add_theme_constant_override("separation", 10)
+	card_col.add_child(_form_box)
+
+	_form_box.add_child(_make_caption("OPERATOR USERNAME"))
 	_user_input = LineEdit.new()
 	_user_input.placeholder_text = "operator_01"
 	_user_input.custom_minimum_size = Vector2(0, 42)
 	_style_input(_user_input)
-	form.add_child(_user_input)
+	_form_box.add_child(_user_input)
 
-	form.add_child(_make_caption("ACCESS PASSPHRASE"))
+	_form_box.add_child(_make_caption("ACCESS PASSPHRASE"))
 	_pass_input = LineEdit.new()
 	_pass_input.secret = true
 	_pass_input.placeholder_text = "Minimum %d characters" % MIN_PASSWORD_LEN
 	_pass_input.custom_minimum_size = Vector2(0, 42)
 	_style_input(_pass_input)
 	_pass_input.text_submitted.connect(func(_t): _on_deploy_pressed())
-	form.add_child(_pass_input)
+	_form_box.add_child(_pass_input)
 
-	_status_label = Label.new()
-	_status_label.text = ""
-	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_label.custom_minimum_size = Vector2(0, 20)
-	_status_label.add_theme_font_size_override("font_size", 12)
-	_status_label.modulate = COL_RED_TEXT
-	form.add_child(_status_label)
+	_remember_toggle = CheckButton.new()
+	_remember_toggle.text = "Remember session on this device"
+	_remember_toggle.button_pressed = AppConfig.remember_session
+	_remember_toggle.add_theme_font_size_override("font_size", 12)
+	_remember_toggle.modulate = COL_MUTED
+	_remember_toggle.toggled.connect(func(enabled):
+		AppConfig.remember_session = enabled
+		AppConfig.save_settings()
+		if not enabled:
+			AppConfig.clear_session(true)
+	)
+	_form_box.add_child(_remember_toggle)
 
 	var btn_row := HBoxContainer.new()
 	btn_row.add_theme_constant_override("separation", 10)
@@ -304,7 +355,15 @@ func _build_play_tab() -> Control:
 	_style_secondary_btn(_mode_btn)
 	_mode_btn.pressed.connect(_toggle_mode)
 	btn_row.add_child(_mode_btn)
-	form.add_child(btn_row)
+	_form_box.add_child(btn_row)
+
+	_status_label = Label.new()
+	_status_label.text = ""
+	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_status_label.custom_minimum_size = Vector2(0, 20)
+	_status_label.add_theme_font_size_override("font_size", 12)
+	_status_label.modulate = COL_RED_TEXT
+	card_col.add_child(_status_label)
 
 	var srv_strip := HBoxContainer.new()
 	srv_strip.custom_minimum_size = Vector2(440, 0)
@@ -834,6 +893,8 @@ func _refresh_server_status() -> void:
 	_render_server_status()
 	ZServerClient.check_health()
 	ZServerClient.fetch_servers()
+	if AppConfig.remember_session and AppConfig.saved_token != "" and not _session_verified:
+		ZServerClient.verify_saved_session()
 
 func _render_server_status() -> void:
 	if _server_checking:
@@ -913,6 +974,7 @@ func _on_deploy_pressed() -> void:
 		_status_label.text = "Passphrase must be at most %d bytes." % MAX_PASSWORD_LEN
 		HorrorAudio.play_cue("cmd_err", "Comms", -6.0, 0.02)
 		return
+	AppConfig.remember_session = _remember_toggle.button_pressed
 	AppConfig.server_http_url = _clean_url(AppConfig.server_http_url)
 	AppConfig.server_ws_url = AppConfig.derive_ws_url(AppConfig.server_http_url)
 	AppConfig.save_settings()
@@ -924,6 +986,45 @@ func _on_deploy_pressed() -> void:
 		ZServerClient.register_account(u, p)
 	else:
 		ZServerClient.login_account(u, p)
+
+func _on_saved_deploy_pressed() -> void:
+	_session_deploy_btn.disabled = true
+	_status_label.modulate = COL_MUTED
+	_status_label.text = "Connecting to %s..." % GLOBAL_SERVER_NAME
+	HorrorAudio.play_cue("radio_static", "Comms", -9.0, 0.05)
+	ZServerClient.deploy_with_saved_token()
+
+func _on_logout_pressed() -> void:
+	_session_verified = false
+	_session_box.visible = false
+	_form_box.visible = true
+	_pass_input.text = ""
+	if AppConfig.saved_username != "":
+		_user_input.text = AppConfig.saved_username
+	_status_label.modulate = COL_MUTED
+	_status_label.text = "Signed out."
+	ZServerClient.logout_session()
+
+func _on_session_checked(valid: bool, uname: String, offline: bool) -> void:
+	_session_verified = valid
+	if valid:
+		_session_user_label.text = uname if uname != "" else "Operator"
+		_session_deploy_btn.disabled = false
+		_session_box.visible = true
+		_form_box.visible = false
+		_status_label.text = ""
+	else:
+		_session_box.visible = false
+		_form_box.visible = true
+		_deploy_btn.disabled = false
+		if uname != "" and _user_input.text == "":
+			_user_input.text = uname
+		if offline and AppConfig.saved_token != "":
+			_status_label.modulate = COL_MUTED
+			_status_label.text = "Server offline — saved session kept for %s." % (uname if uname != "" else "operator")
+		elif _status_label.text.begins_with("Restoring session"):
+			_status_label.modulate = COL_MUTED
+			_status_label.text = "Session expired — sign in again."
 
 func _on_health_checked(ok: bool, info: Dictionary) -> void:
 	_server_checking = false
@@ -971,6 +1072,8 @@ func _on_conn_state(state_name: String, detail: String) -> void:
 
 func _on_auth_failed(reason: String) -> void:
 	_deploy_btn.disabled = false
+	if _session_deploy_btn != null:
+		_session_deploy_btn.disabled = false
 	_status_label.modulate = COL_RED_TEXT
 	_status_label.text = reason
 	HorrorAudio.play_cue("cmd_err", "Comms", -5.0, 0.02)

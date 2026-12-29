@@ -3,6 +3,7 @@ extends Node
 ## Values are persisted to user://client_settings.cfg when edited in-game.
 
 const SETTINGS_PATH: String = "user://client_settings.cfg"
+const SESSION_PATH: String = "user://session.cfg"
 
 var server_http_url: String = "http://127.0.0.1:8090"
 var server_ws_url: String = "ws://127.0.0.1:8090/ws"
@@ -23,6 +24,11 @@ var default_weapon_id: String = "MK18_CARBINE"
 var reconnect_max_backoff_secs: float = 10.0
 var enable_crt_overlay: bool = true
 
+# Saved session token (never stores plaintext passwords)
+var remember_session: bool = true
+var saved_token: String = ""
+var saved_username: String = ""
+
 # Procedural bus gain defaults (0.0 .. 1.0)
 var bus_gains: Dictionary = {
 	"Master": 0.85,
@@ -36,6 +42,7 @@ var bus_gains: Dictionary = {
 func _ready() -> void:
 	_register_input_actions()
 	load_settings()
+	load_session()
 	apply_all_bus_gains()
 
 func _register_input_actions() -> void:
@@ -125,6 +132,7 @@ func save_settings() -> void:
 	cfg.set_value("rig", "fov", default_fov)
 	cfg.set_value("rig", "sensitivity", mouse_sensitivity)
 	cfg.set_value("rig", "enable_crt_overlay", enable_crt_overlay)
+	cfg.set_value("auth", "remember_session", remember_session)
 	for bus_name in bus_gains.keys():
 		cfg.set_value("audio", bus_name, float(bus_gains[bus_name]))
 	cfg.save(SETTINGS_PATH)
@@ -140,5 +148,38 @@ func load_settings() -> void:
 	default_fov = float(cfg.get_value("rig", "fov", default_fov))
 	mouse_sensitivity = float(cfg.get_value("rig", "sensitivity", mouse_sensitivity))
 	enable_crt_overlay = bool(cfg.get_value("rig", "enable_crt_overlay", enable_crt_overlay))
+	remember_session = bool(cfg.get_value("auth", "remember_session", remember_session))
 	for bus_name in bus_gains.keys():
 		bus_gains[bus_name] = float(cfg.get_value("audio", bus_name, bus_gains[bus_name]))
+
+func save_session(new_token: String, new_username: String) -> void:
+	saved_token = new_token
+	saved_username = new_username
+	var cfg := ConfigFile.new()
+	cfg.set_value("session", "token", saved_token)
+	cfg.set_value("session", "username", saved_username)
+	cfg.save(SESSION_PATH)
+
+func load_session() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(SESSION_PATH) != OK:
+		saved_token = ""
+		saved_username = ""
+		return
+	saved_username = String(cfg.get_value("session", "username", ""))
+	if remember_session:
+		saved_token = String(cfg.get_value("session", "token", ""))
+	else:
+		saved_token = ""
+
+func clear_session(keep_username: bool = true) -> void:
+	saved_token = ""
+	if not keep_username:
+		saved_username = ""
+	var cfg := ConfigFile.new()
+	if keep_username and saved_username != "":
+		cfg.set_value("session", "username", saved_username)
+		cfg.set_value("session", "token", "")
+		cfg.save(SESSION_PATH)
+	elif FileAccess.file_exists(SESSION_PATH):
+		DirAccess.remove_absolute(ProjectSettings.globalize_path(SESSION_PATH))

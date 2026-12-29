@@ -49,6 +49,7 @@ var _http_items: HTTPRequest
 var _http_trades: HTTPRequest
 var _http_market: HTTPRequest
 var _http_records: HTTPRequest
+var _http_verify: HTTPRequest
 
 func _ready() -> void:
 	_http_health = _make_http("HttpHealth", _on_health_done)
@@ -61,6 +62,7 @@ func _ready() -> void:
 	_http_trades = _make_http("HttpTrades", _on_trades_done)
 	_http_market = _make_http("HttpMarket", _on_market_done)
 	_http_records = _make_http("HttpRecords", _on_records_done)
+	_http_verify = _make_http("HttpVerify", _on_verify_done)
 	set_process(true)
 
 func _make_http(node_name: String, cb: Callable) -> HTTPRequest:
@@ -135,6 +137,32 @@ func fetch_me() -> void:
 	_http_me.cancel_request()
 	_http_me.request(url, _auth_headers())
 
+func verify_saved_session() -> void:
+	if not AppConfig.remember_session or AppConfig.saved_token == "":
+		GameEventBus.session_checked.emit(false, AppConfig.saved_username, false)
+		return
+	var url: String = AppConfig.server_http_url.trim_suffix("/") + "/api/v1/auth/me"
+	_http_verify.cancel_request()
+	var err := _http_verify.request(url, PackedStringArray(["Authorization: Bearer " + AppConfig.saved_token]))
+	if err != OK:
+		GameEventBus.session_checked.emit(false, AppConfig.saved_username, true)
+
+func deploy_with_saved_token() -> void:
+	if AppConfig.saved_token == "":
+		GameEventBus.auth_failed.emit("Session expired. Sign in again.")
+		return
+	token = AppConfig.saved_token
+	_has_connected_once = false
+	_initial_connect_attempts = 0
+	AppConfig.server_http_url = AppConfig.derive_http_url(AppConfig.server_http_url)
+	AppConfig.server_ws_url = AppConfig.derive_ws_url(AppConfig.server_http_url)
+	connect_ws()
+
+func logout_session() -> void:
+	AppConfig.clear_session(true)
+	disconnect_ws(true)
+	GameEventBus.session_checked.emit(false, AppConfig.saved_username, false)
+
 func refresh_sector_state() -> void:
 	fetch_servers()
 	fetch_catalog()
@@ -207,6 +235,34 @@ func _on_me_done(result: int, code: int, _headers: PackedStringArray, body: Pack
 		staff_priority = parsed.get("staff_priority", null)
 		GameEventBus.profile_updated.emit(player_card, is_staff, staff_priority)
 		GameEventBus.sector_data_updated.emit("profile", parsed)
+
+func _on_verify_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
+	if result != HTTPRequest.RESULT_SUCCESS:
+		# Keep saved token intact while server is offline/unreachable
+		GameEventBus.session_checked.emit(false, AppConfig.saved_username, true)
+		return
+	if code == 401 or code == 403:
+		AppConfig.clear_session(true)
+		disconnect_ws(true)
+		GameEventBus.session_checked.emit(false, AppConfig.saved_username, false)
+		return
+	if code != 200:
+		GameEventBus.session_checked.emit(false, AppConfig.saved_username, true)
+		return
+	var parsed: Variant = JSON.parse_string(body.get_string_from_utf8())
+	if parsed is Dictionary and parsed.get("card") is Dictionary:
+		token = AppConfig.saved_token
+		player_card = parsed["card"]
+		account_id = String(player_card.get("account_id", account_id))
+		username = String(player_card.get("username", AppConfig.saved_username))
+		is_staff = bool(parsed.get("is_staff", false))
+		staff_priority = parsed.get("staff_priority", null)
+		AppConfig.save_session(token, username)
+		GameEventBus.session_checked.emit(true, username, false)
+	else:
+		AppConfig.clear_session(true)
+		disconnect_ws(true)
+		GameEventBus.session_checked.emit(false, AppConfig.saved_username, false)
 
 func _on_catalog_done(result: int, code: int, _headers: PackedStringArray, body: PackedByteArray) -> void:
 	if result != HTTPRequest.RESULT_SUCCESS or code != 200:
@@ -285,6 +341,10 @@ func _on_auth_http_done(result: int, code: int, _headers: PackedStringArray, bod
 			username = String(player_card.get("username", ""))
 		_has_connected_once = false
 		_initial_connect_attempts = 0
+		if AppConfig.remember_session:
+			AppConfig.save_session(token, username)
+		else:
+			AppConfig.clear_session(true)
 		AppConfig.server_http_url = AppConfig.derive_http_url(AppConfig.server_http_url)
 		AppConfig.server_ws_url = AppConfig.derive_ws_url(AppConfig.server_http_url)
 		connect_ws()
@@ -626,7 +686,9 @@ func _handle_packet(raw: String) -> void:
 			GameEventBus.server_error_received.emit(err_msg)
 			if state == ConnState.CONNECTING or state == ConnState.AUTHENTICATING:
 				_manual_disconnect = true
+				AppConfig.clear_session(true)
 				disconnect_ws(true)
+				GameEventBus.session_checked.emit(false, AppConfig.saved_username, false)
 				GameEventBus.auth_failed.emit(err_msg)
 		"pong":
 			var sent_ms: int = int(msg.get("ts_ms", Time.get_ticks_msec()))
