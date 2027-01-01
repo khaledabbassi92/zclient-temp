@@ -1,7 +1,9 @@
 extends Control
-## Ground-up red & black survival-horror Main Menu for the single global ZSERVER.
-## Preserves all existing ZServerClient networking, authentication, registration,
-## AppConfig settings, and GameEventBus signals (including servers_listed).
+## Modern survival-horror Main Menu for BLEEDOUT.
+## Uses a lightweight GPU atmosphere shader (menu_atmosphere.gdshader) for
+## crimson fog, heartbeat glow, mouse parallax, and rare glitch pulses.
+## Preserves all ZServerClient networking, authentication, saved-session auth,
+## AppConfig persistence, HorrorAudio cues, and GameEventBus signals.
 
 enum MenuTab { PLAY, SERVERS, SETTINGS, CONTROLS }
 enum SettingsCategory { AUDIO, DISPLAY, CONTROLS, GAMEPLAY }
@@ -13,27 +15,46 @@ const MAX_PASSWORD_LEN: int = 128
 const GLOBAL_SERVER_NAME: String = "ZSERVER"
 const AUDIO_BUSES: Array[String] = ["Master", "HorrorAmbience", "Heartbeat", "Weapons", "DiegeticSFX", "Comms"]
 
-# Red & Black horror palette
-const COL_BG := Color(0.024, 0.020, 0.022, 1.0)
-const COL_SIDEBAR := Color(0.036, 0.026, 0.028, 0.98)
-const COL_SURFACE := Color(0.056, 0.038, 0.042, 0.96)
-const COL_SURFACE_HI := Color(0.11, 0.048, 0.052, 0.98)
-const COL_BORDER := Color(0.32, 0.11, 0.12, 0.92)
-const COL_BORDER_DIM := Color(0.20, 0.075, 0.085, 0.78)
-const COL_RED := Color(0.78, 0.12, 0.14, 1.0)
-const COL_RED_BRIGHT := Color(0.94, 0.19, 0.21, 1.0)
-const COL_RED_TEXT := Color(0.95, 0.34, 0.34, 1.0)
-const COL_TEXT := Color(0.93, 0.91, 0.88, 1.0)
-const COL_MUTED := Color(0.60, 0.56, 0.55, 1.0)
-const COL_DIM := Color(0.42, 0.38, 0.38, 1.0)
-const COL_ONLINE := Color(0.38, 0.76, 0.50, 1.0)
+# Obsidian & dried-blood palette
+const COL_BG := Color(0.018, 0.012, 0.014, 1.0)
+const COL_RAIL := Color(0.022, 0.013, 0.016, 0.86)
+const COL_SURFACE := Color(0.044, 0.026, 0.030, 0.78)
+const COL_SURFACE_SOLID := Color(0.052, 0.030, 0.034, 0.94)
+const COL_SURFACE_HI := Color(0.115, 0.038, 0.044, 0.92)
+const COL_BORDER := Color(0.36, 0.10, 0.12, 0.78)
+const COL_BORDER_DIM := Color(0.24, 0.075, 0.085, 0.52)
+const COL_RED := Color(0.76, 0.10, 0.13, 1.0)
+const COL_RED_BRIGHT := Color(0.95, 0.17, 0.20, 1.0)
+const COL_RED_TEXT := Color(0.95, 0.36, 0.36, 1.0)
+const COL_TEXT := Color(0.94, 0.92, 0.90, 1.0)
+const COL_MUTED := Color(0.62, 0.56, 0.56, 1.0)
+const COL_DIM := Color(0.42, 0.37, 0.38, 1.0)
+const COL_ONLINE := Color(0.34, 0.80, 0.52, 1.0)
 
 var _mode_register: bool = false
 var _active_tab: MenuTab = MenuTab.PLAY
 var _tab_buttons: Dictionary = {}
+var _tab_indicators: Dictionary = {}
 var _tab_panels: Dictionary = {}
 var _settings_cat_buttons: Dictionary = {}
+var _settings_cat_lines: Dictionary = {}
 var _settings_cat_panels: Dictionary = {}
+var _tab_tween: Tween = null
+
+# Atmospheric FX state
+var _atmo_rect: ColorRect = null
+var _atmo_mat: ShaderMaterial = null
+var _crt_overlay: ColorRect = null
+var _top_bar: ColorRect = null
+var _hero_title: Label = null
+var _hero_title_ghost: Label = null
+var _hero_slash: ColorRect = null
+var _rail_brand: Label = null
+var _anim_time: float = 0.0
+var _next_glitch_at: float = 4.2
+var _glitch_timer: float = 0.0
+var _glitch_strength: float = 0.0
+var _mouse_uv_smooth: Vector2 = Vector2(0.5, 0.5)
 
 # Single global server state
 var _server_online: bool = false
@@ -45,7 +66,6 @@ var _server_id: String = ""
 var _server_ping_ms: int = -1
 var _server_error: String = ""
 var _health_req_started_ms: int = 0
-var _crt_overlay: ColorRect = null
 
 # Sidebar status
 var _health_dot: ColorRect
@@ -95,7 +115,7 @@ func _ready() -> void:
 	if vp != null:
 		vp.physics_object_picking = false
 	_build_ui()
-	_switch_tab(MenuTab.PLAY)
+	_switch_tab(MenuTab.PLAY, true)
 	_switch_settings_category(SettingsCategory.AUDIO)
 	GameEventBus.health_checked.connect(_on_health_checked)
 	GameEventBus.servers_listed.connect(_on_servers_listed)
@@ -110,26 +130,98 @@ func _ready() -> void:
 		_status_label.modulate = COL_MUTED
 		_status_label.text = "Restoring session for %s..." % AppConfig.saved_username
 	_refresh_server_status()
+	# Subtle fade-in so menu arrives smoothly instead of popping
+	modulate.a = 0.0
+	var intro := create_tween()
+	intro.tween_property(self, "modulate:a", 1.0, 0.35).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+
+func _process(delta: float) -> void:
+	_anim_time += delta
+	# Realistic lub-dub heartbeat envelope (~62 BPM)
+	var cycle: float = fmod(_anim_time * 1.03, 1.0)
+	var beat1: float = exp(-pow((cycle - 0.14) / 0.055, 2.0))
+	var beat2: float = 0.58 * exp(-pow((cycle - 0.31) / 0.068, 2.0))
+	var hb: float = clampf(beat1 + beat2, 0.0, 1.0)
+
+	# Rare, short horizontal horror flicker/glitch pulse
+	if AppConfig.enable_crt_overlay:
+		if _glitch_timer > 0.0:
+			_glitch_timer -= delta
+			_glitch_strength = clampf(_glitch_timer / 0.16, 0.0, 1.0) * (0.55 + 0.45 * sin(_anim_time * 95.0))
+		elif _anim_time >= _next_glitch_at:
+			_glitch_timer = randf_range(0.10, 0.19)
+			_next_glitch_at = _anim_time + randf_range(4.8, 9.5)
+	else:
+		_glitch_timer = 0.0
+		_glitch_strength = 0.0
+
+	# Smooth cursor parallax fed into atmosphere shader
+	var vp := get_viewport()
+	if vp != null:
+		var vsize: Vector2 = vp.get_visible_rect().size
+		if vsize.x > 1.0 and vsize.y > 1.0:
+			var mpos: Vector2 = vp.get_mouse_position()
+			var target_uv := Vector2(clampf(mpos.x / vsize.x, 0.0, 1.0), clampf(mpos.y / vsize.y, 0.0, 1.0))
+			_mouse_uv_smooth = _mouse_uv_smooth.lerp(target_uv, minf(1.0, delta * 3.8))
+
+	if _atmo_mat != null:
+		_atmo_mat.set_shader_parameter("heartbeat", hb)
+		_atmo_mat.set_shader_parameter("glitch", _glitch_strength)
+		_atmo_mat.set_shader_parameter("mouse_uv", _mouse_uv_smooth)
+		_atmo_mat.set_shader_parameter("enable_fx", 1.0 if AppConfig.enable_crt_overlay else 0.0)
+
+	if _top_bar != null:
+		_top_bar.color = COL_RED.lerp(COL_RED_BRIGHT, hb * 0.65)
+
+	if _health_dot != null and _server_online:
+		_health_dot.color = COL_ONLINE.lerp(Color(0.55, 0.96, 0.68, 1.0), hb * 0.45)
+
+	if _hero_title != null and _hero_title_ghost != null and _active_tab == MenuTab.PLAY:
+		var flick: float = 1.0 - _glitch_strength * 0.24
+		_hero_title.modulate = Color(0.95, 0.93, 0.92, flick)
+		if _glitch_strength > 0.04:
+			_hero_title_ghost.visible = true
+			_hero_title_ghost.position.x = sin(_anim_time * 120.0) * 6.0 * _glitch_strength
+			_hero_title_ghost.position.y = cos(_anim_time * 88.0) * 1.5 * _glitch_strength
+			_hero_title_ghost.modulate = Color(0.96, 0.12, 0.15, 0.48 * _glitch_strength)
+		else:
+			_hero_title_ghost.visible = false
+	if _hero_slash != null and _active_tab == MenuTab.PLAY:
+		_hero_slash.color = COL_RED.lerp(COL_RED_BRIGHT, hb * 0.72)
+	if _rail_brand != null:
+		_rail_brand.modulate = COL_RED_BRIGHT.lerp(Color(1.0, 0.30, 0.32, 1.0), hb * 0.4)
 
 func _build_ui() -> void:
+	# Base fallback color
 	var bg := ColorRect.new()
 	bg.color = COL_BG
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(bg)
 
-	# Bold crimson top edge line
-	var top_bar := ColorRect.new()
-	top_bar.color = COL_RED
-	top_bar.anchor_left = 0.0
-	top_bar.anchor_right = 1.0
-	top_bar.anchor_top = 0.0
-	top_bar.anchor_bottom = 0.0
-	top_bar.offset_bottom = 2.0
-	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	add_child(top_bar)
+	# Live procedural horror atmosphere layer (fog, heartbeat ember, blood mist, parallax)
+	_atmo_rect = ColorRect.new()
+	_atmo_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_atmo_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var atmo_shader: Shader = load("res://shaders/menu_atmosphere.gdshader") as Shader
+	if atmo_shader != null:
+		_atmo_mat = ShaderMaterial.new()
+		_atmo_mat.shader = atmo_shader
+		_atmo_rect.material = _atmo_mat
+	add_child(_atmo_rect)
 
-	# Main split layout filling viewport cleanly
+	# Subtle top crimson heartbeat edge
+	_top_bar = ColorRect.new()
+	_top_bar.color = COL_RED
+	_top_bar.anchor_left = 0.0
+	_top_bar.anchor_right = 1.0
+	_top_bar.anchor_top = 0.0
+	_top_bar.anchor_bottom = 0.0
+	_top_bar.offset_bottom = 2.0
+	_top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_top_bar)
+
+	# Full-viewport split layout
 	var split := HBoxContainer.new()
 	split.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	split.offset_top = 2.0
@@ -141,15 +233,16 @@ func _build_ui() -> void:
 	var divider := ColorRect.new()
 	divider.color = COL_BORDER_DIM
 	divider.custom_minimum_size = Vector2(1, 0)
+	divider.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	split.add_child(divider)
 
 	var right_margin := MarginContainer.new()
 	right_margin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	right_margin.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right_margin.add_theme_constant_override("margin_left", 52)
-	right_margin.add_theme_constant_override("margin_right", 52)
-	right_margin.add_theme_constant_override("margin_top", 44)
-	right_margin.add_theme_constant_override("margin_bottom", 36)
+	right_margin.add_theme_constant_override("margin_left", 64)
+	right_margin.add_theme_constant_override("margin_right", 64)
+	right_margin.add_theme_constant_override("margin_top", 50)
+	right_margin.add_theme_constant_override("margin_bottom", 40)
 	split.add_child(right_margin)
 
 	var stack := MarginContainer.new()
@@ -165,64 +258,70 @@ func _build_ui() -> void:
 	for panel in _tab_panels.values():
 		stack.add_child(panel)
 
-	# Optional lightweight CRT/grain overlay (always MOUSE_FILTER_IGNORE)
+	# Subtle CRT scanline/vignette finish (always MOUSE_FILTER_IGNORE)
 	_crt_overlay = ColorRect.new()
 	_crt_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_crt_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	var smat := ShaderMaterial.new()
 	smat.shader = load("res://shaders/horror_crt.gdshader")
+	smat.set_shader_parameter("scanline_strength", 0.018)
+	smat.set_shader_parameter("vignette_strength", 0.24)
 	_crt_overlay.material = smat
 	_crt_overlay.visible = AppConfig.enable_crt_overlay
 	add_child(_crt_overlay)
 
 func _build_sidebar() -> Control:
 	var panel := PanelContainer.new()
-	panel.custom_minimum_size = Vector2(268, 0)
-	panel.add_theme_stylebox_override("panel", _make_style(COL_SIDEBAR, Color(0, 0, 0, 0), 0, 28, 34))
+	panel.custom_minimum_size = Vector2(248, 0)
+	panel.add_theme_stylebox_override("panel", _make_style(COL_RAIL, Color(0, 0, 0, 0), 0, 26, 36))
 
 	var rail := VBoxContainer.new()
-	rail.add_theme_constant_override("separation", 8)
+	rail.add_theme_constant_override("separation", 6)
 	panel.add_child(rail)
 
-	var brand := Label.new()
-	brand.text = "AEGIS"
-	brand.add_theme_font_size_override("font_size", 32)
-	brand.modulate = COL_RED_BRIGHT
-	rail.add_child(brand)
+	_rail_brand = Label.new()
+	_rail_brand.text = "BLEEDOUT"
+	_rail_brand.add_theme_font_size_override("font_size", 28)
+	_rail_brand.modulate = COL_RED_BRIGHT
+	rail.add_child(_rail_brand)
 
 	var sub := Label.new()
-	sub.text = "QUARANTINE CLIENT"
-	sub.add_theme_font_size_override("font_size", 11)
-	sub.modulate = COL_MUTED
+	sub.text = "SURVIVAL HORROR"
+	sub.add_theme_font_size_override("font_size", 10)
+	sub.modulate = COL_DIM
 	rail.add_child(sub)
 
+	var rule := ColorRect.new()
+	rule.color = Color(COL_RED.r, COL_RED.g, COL_RED.b, 0.55)
+	rule.custom_minimum_size = Vector2(36, 2)
+	rule.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	rail.add_child(rule)
+
 	var gap1 := Control.new()
-	gap1.custom_minimum_size = Vector2(0, 20)
+	gap1.custom_minimum_size = Vector2(0, 24)
 	rail.add_child(gap1)
 
-	# Single global server pill-free status block
-	var status_box := _make_panel(COL_SURFACE, COL_BORDER_DIM, 12)
+	# Minimal inline live status (no clunky box)
 	var status_row := HBoxContainer.new()
 	status_row.add_theme_constant_override("separation", 10)
-	status_box.add_child(status_row)
+	rail.add_child(status_row)
 
 	_health_dot = ColorRect.new()
-	_health_dot.custom_minimum_size = Vector2(8, 8)
+	_health_dot.custom_minimum_size = Vector2(7, 7)
 	_health_dot.color = COL_MUTED
 	_health_dot.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	status_row.add_child(_health_dot)
 
 	_health_label = Label.new()
 	_health_label.text = "%s\nChecking..." % GLOBAL_SERVER_NAME
-	_health_label.add_theme_font_size_override("font_size", 12)
+	_health_label.add_theme_font_size_override("font_size", 11)
 	_health_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_health_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_health_label.modulate = COL_MUTED
 	status_row.add_child(_health_label)
-	rail.add_child(status_box)
 
 	var gap2 := Control.new()
-	gap2.custom_minimum_size = Vector2(0, 20)
+	gap2.custom_minimum_size = Vector2(0, 26)
 	rail.add_child(gap2)
 
 	for item in [
@@ -232,13 +331,25 @@ func _build_sidebar() -> Control:
 		[MenuTab.CONTROLS, "CONTROLS"],
 	]:
 		var tab_id: MenuTab = item[0]
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 0)
+		var bar := ColorRect.new()
+		bar.custom_minimum_size = Vector2(3, 42)
+		bar.color = COL_RED_BRIGHT
+		bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(bar)
 		var btn := Button.new()
 		btn.text = item[1]
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.custom_minimum_size = Vector2(0, 44)
+		btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		btn.custom_minimum_size = Vector2(0, 42)
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.add_theme_font_size_override("font_size", 13)
 		btn.pressed.connect(func(): _switch_tab(tab_id))
+		row.add_child(btn)
+		_tab_indicators[tab_id] = bar
 		_tab_buttons[tab_id] = btn
-		rail.add_child(btn)
+		rail.add_child(row)
 
 	var flex := Control.new()
 	flex.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -247,10 +358,10 @@ func _build_sidebar() -> Control:
 	var lab_btn := Button.new()
 	lab_btn.text = "MODEL LAB"
 	lab_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-	lab_btn.custom_minimum_size = Vector2(0, 40)
-	lab_btn.add_theme_stylebox_override("normal", _make_style(COL_SURFACE, COL_BORDER_DIM, 2, 14, 8))
-	lab_btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE_HI, COL_RED, 2, 14, 8))
-	lab_btn.modulate = COL_TEXT
+	lab_btn.custom_minimum_size = Vector2(0, 38)
+	lab_btn.focus_mode = Control.FOCUS_NONE
+	lab_btn.add_theme_font_size_override("font_size", 12)
+	_style_ghost_btn(lab_btn, COL_TEXT)
 	lab_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/model_preview.tscn"))
 	rail.add_child(lab_btn)
 
@@ -259,10 +370,10 @@ func _build_sidebar() -> Control:
 		var quit_btn := Button.new()
 		quit_btn.text = "QUIT"
 		quit_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		quit_btn.custom_minimum_size = Vector2(0, 40)
-		quit_btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 2, 14, 8))
-		quit_btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE_HI, COL_BORDER, 2, 14, 8))
-		quit_btn.modulate = COL_RED_TEXT
+		quit_btn.custom_minimum_size = Vector2(0, 38)
+		quit_btn.focus_mode = Control.FOCUS_NONE
+		quit_btn.add_theme_font_size_override("font_size", 12)
+		_style_ghost_btn(quit_btn, COL_RED_TEXT)
 		quit_btn.pressed.connect(func(): get_tree().quit())
 		rail.add_child(quit_btn)
 
@@ -272,29 +383,76 @@ func _build_play_tab() -> Control:
 	var col := VBoxContainer.new()
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	col.add_theme_constant_override("separation", 16)
+	col.alignment = BoxContainer.ALIGNMENT_CENTER
+	col.add_theme_constant_override("separation", 18)
 
-	col.add_child(_make_heading("ENTER QUARANTINE", "Authenticate to deploy onto %s." % GLOBAL_SERVER_NAME))
-	col.add_child(_make_hairline())
+	# Atmospheric hero title with chromatic ghost duplicate for rare horror glitches
+	var hero_wrap := VBoxContainer.new()
+	hero_wrap.add_theme_constant_override("separation", 8)
+	col.add_child(hero_wrap)
 
-	var card := _make_panel(COL_SURFACE, COL_BORDER, 24)
+	var kicker := Label.new()
+	kicker.text = "MULTIPLAYER SURVIVAL HORROR"
+	kicker.add_theme_font_size_override("font_size", 11)
+	kicker.modulate = COL_RED_TEXT
+	hero_wrap.add_child(kicker)
+
+	var title_holder := Control.new()
+	title_holder.custom_minimum_size = Vector2(460, 68)
+	title_holder.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hero_wrap.add_child(title_holder)
+
+	_hero_title_ghost = Label.new()
+	_hero_title_ghost.text = "BLEEDOUT"
+	_hero_title_ghost.add_theme_font_size_override("font_size", 58)
+	_hero_title_ghost.modulate = Color(0.96, 0.12, 0.15, 0.0)
+	_hero_title_ghost.visible = false
+	_hero_title_ghost.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_holder.add_child(_hero_title_ghost)
+
+	_hero_title = Label.new()
+	_hero_title.text = "BLEEDOUT"
+	_hero_title.add_theme_font_size_override("font_size", 58)
+	_hero_title.modulate = COL_TEXT
+	_hero_title.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	title_holder.add_child(_hero_title)
+
+	_hero_slash = ColorRect.new()
+	_hero_slash.color = COL_RED
+	_hero_slash.custom_minimum_size = Vector2(72, 3)
+	_hero_slash.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_hero_slash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hero_wrap.add_child(_hero_slash)
+
+	var tagline := Label.new()
+	tagline.text = "Enter the dark. Hold the line. Don't get cornered."
+	tagline.add_theme_font_size_override("font_size", 13)
+	tagline.modulate = COL_MUTED
+	hero_wrap.add_child(tagline)
+
+	var spacer := Control.new()
+	spacer.custom_minimum_size = Vector2(0, 6)
+	col.add_child(spacer)
+
+	# Sleek smoked-glass auth dock
+	var card := _make_panel(COL_SURFACE, COL_BORDER_DIM, 26)
 	card.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	card.custom_minimum_size = Vector2(440, 0)
+	card.custom_minimum_size = Vector2(430, 0)
 	col.add_child(card)
 
 	var card_col := VBoxContainer.new()
-	card_col.add_theme_constant_override("separation", 10)
+	card_col.add_theme_constant_override("separation", 12)
 	card.add_child(card_col)
 
 	_session_box = VBoxContainer.new()
 	_session_box.visible = false
-	_session_box.add_theme_constant_override("separation", 12)
+	_session_box.add_theme_constant_override("separation", 14)
 	card_col.add_child(_session_box)
 
 	_session_box.add_child(_make_caption("SAVED SESSION"))
 	_session_user_label = Label.new()
 	_session_user_label.text = ""
-	_session_user_label.add_theme_font_size_override("font_size", 20)
+	_session_user_label.add_theme_font_size_override("font_size", 22)
 	_session_user_label.modulate = COL_TEXT
 	_session_box.add_child(_session_user_label)
 
@@ -303,14 +461,16 @@ func _build_play_tab() -> Control:
 	_session_deploy_btn = Button.new()
 	_session_deploy_btn.text = "DEPLOY"
 	_session_deploy_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_session_deploy_btn.custom_minimum_size = Vector2(0, 44)
+	_session_deploy_btn.custom_minimum_size = Vector2(0, 46)
+	_session_deploy_btn.focus_mode = Control.FOCUS_NONE
 	_style_primary_btn(_session_deploy_btn)
 	_session_deploy_btn.pressed.connect(_on_saved_deploy_pressed)
 	sbtn_row.add_child(_session_deploy_btn)
 
 	var logout_btn := Button.new()
 	logout_btn.text = "LOG OUT"
-	logout_btn.custom_minimum_size = Vector2(120, 44)
+	logout_btn.custom_minimum_size = Vector2(118, 46)
+	logout_btn.focus_mode = Control.FOCUS_NONE
 	_style_secondary_btn(logout_btn)
 	logout_btn.pressed.connect(_on_logout_pressed)
 	sbtn_row.add_child(logout_btn)
@@ -320,14 +480,14 @@ func _build_play_tab() -> Control:
 	_form_box.add_theme_constant_override("separation", 10)
 	card_col.add_child(_form_box)
 
-	_form_box.add_child(_make_caption("OPERATOR USERNAME"))
+	_form_box.add_child(_make_caption("USERNAME"))
 	_user_input = LineEdit.new()
-	_user_input.placeholder_text = "operator_01"
+	_user_input.placeholder_text = "Enter username"
 	_user_input.custom_minimum_size = Vector2(0, 42)
 	_style_input(_user_input)
 	_form_box.add_child(_user_input)
 
-	_form_box.add_child(_make_caption("ACCESS PASSPHRASE"))
+	_form_box.add_child(_make_caption("PASSWORD"))
 	_pass_input = LineEdit.new()
 	_pass_input.secret = true
 	_pass_input.placeholder_text = "Minimum %d characters" % MIN_PASSWORD_LEN
@@ -337,8 +497,9 @@ func _build_play_tab() -> Control:
 	_form_box.add_child(_pass_input)
 
 	_remember_toggle = CheckButton.new()
-	_remember_toggle.text = "Remember session on this device"
+	_remember_toggle.text = "Keep me signed in"
 	_remember_toggle.button_pressed = AppConfig.remember_session
+	_remember_toggle.focus_mode = Control.FOCUS_NONE
 	_remember_toggle.add_theme_font_size_override("font_size", 12)
 	_remember_toggle.modulate = COL_MUTED
 	_remember_toggle.toggled.connect(func(enabled):
@@ -354,14 +515,16 @@ func _build_play_tab() -> Control:
 	_deploy_btn = Button.new()
 	_deploy_btn.text = "SIGN IN"
 	_deploy_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_deploy_btn.custom_minimum_size = Vector2(0, 44)
+	_deploy_btn.custom_minimum_size = Vector2(0, 46)
+	_deploy_btn.focus_mode = Control.FOCUS_NONE
 	_style_primary_btn(_deploy_btn)
 	_deploy_btn.pressed.connect(_on_deploy_pressed)
 	btn_row.add_child(_deploy_btn)
 
 	_mode_btn = Button.new()
 	_mode_btn.text = "REGISTER"
-	_mode_btn.custom_minimum_size = Vector2(132, 44)
+	_mode_btn.custom_minimum_size = Vector2(126, 46)
+	_mode_btn.focus_mode = Control.FOCUS_NONE
 	_style_secondary_btn(_mode_btn)
 	_mode_btn.pressed.connect(_toggle_mode)
 	btn_row.add_child(_mode_btn)
@@ -370,27 +533,30 @@ func _build_play_tab() -> Control:
 	_status_label = Label.new()
 	_status_label.text = ""
 	_status_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_status_label.custom_minimum_size = Vector2(0, 20)
+	_status_label.custom_minimum_size = Vector2(0, 18)
 	_status_label.add_theme_font_size_override("font_size", 12)
 	_status_label.modulate = COL_RED_TEXT
 	card_col.add_child(_status_label)
 
 	var srv_strip := HBoxContainer.new()
-	srv_strip.custom_minimum_size = Vector2(440, 0)
+	srv_strip.custom_minimum_size = Vector2(430, 0)
 	srv_strip.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	srv_strip.add_theme_constant_override("separation", 12)
 	col.add_child(srv_strip)
 
 	_play_server_line = Label.new()
 	_play_server_line.text = "%s · Checking..." % GLOBAL_SERVER_NAME
-	_play_server_line.add_theme_font_size_override("font_size", 12)
+	_play_server_line.add_theme_font_size_override("font_size", 11)
 	_play_server_line.modulate = COL_MUTED
 	_play_server_line.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_play_server_line.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	srv_strip.add_child(_play_server_line)
 
 	_play_reconnect_btn = Button.new()
 	_play_reconnect_btn.text = "RECONNECT"
-	_play_reconnect_btn.custom_minimum_size = Vector2(108, 32)
+	_play_reconnect_btn.custom_minimum_size = Vector2(104, 30)
+	_play_reconnect_btn.focus_mode = Control.FOCUS_NONE
+	_play_reconnect_btn.add_theme_font_size_override("font_size", 11)
 	_style_secondary_btn(_play_reconnect_btn)
 	_play_reconnect_btn.pressed.connect(_refresh_server_status)
 	srv_strip.add_child(_play_reconnect_btn)
@@ -401,18 +567,18 @@ func _build_servers_tab() -> Control:
 	var col := VBoxContainer.new()
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	col.add_theme_constant_override("separation", 16)
+	col.add_theme_constant_override("separation", 18)
 
-	col.add_child(_make_heading("SERVER", "Single global ZServer instance."))
+	col.add_child(_make_heading("SERVER", "Live connection to %s." % GLOBAL_SERVER_NAME))
 	col.add_child(_make_hairline())
 
-	var card := _make_panel(COL_SURFACE, COL_BORDER, 24)
+	var card := _make_panel(COL_SURFACE, COL_BORDER_DIM, 26)
 	card.custom_minimum_size = Vector2(540, 0)
 	card.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
 	col.add_child(card)
 
 	var v := VBoxContainer.new()
-	v.add_theme_constant_override("separation", 18)
+	v.add_theme_constant_override("separation", 20)
 	card.add_child(v)
 
 	var top := HBoxContainer.new()
@@ -421,12 +587,12 @@ func _build_servers_tab() -> Control:
 
 	var meta := VBoxContainer.new()
 	meta.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	meta.add_theme_constant_override("separation", 4)
+	meta.add_theme_constant_override("separation", 5)
 	top.add_child(meta)
 
 	var title := Label.new()
 	title.text = GLOBAL_SERVER_NAME
-	title.add_theme_font_size_override("font_size", 24)
+	title.add_theme_font_size_override("font_size", 26)
 	title.modulate = COL_TEXT
 	meta.add_child(title)
 
@@ -442,7 +608,7 @@ func _build_servers_tab() -> Control:
 
 	_srv_state_label = Label.new()
 	_srv_state_label.text = "Checking"
-	_srv_state_label.add_theme_font_size_override("font_size", 13)
+	_srv_state_label.add_theme_font_size_override("font_size", 12)
 	_srv_state_label.modulate = COL_MUTED
 	srow.add_child(_srv_state_label)
 
@@ -454,6 +620,7 @@ func _build_servers_tab() -> Control:
 	_srv_reconnect_btn = Button.new()
 	_srv_reconnect_btn.text = "RECONNECT"
 	_srv_reconnect_btn.custom_minimum_size = Vector2(114, 38)
+	_srv_reconnect_btn.focus_mode = Control.FOCUS_NONE
 	_style_secondary_btn(_srv_reconnect_btn)
 	_srv_reconnect_btn.pressed.connect(_refresh_server_status)
 	btns.add_child(_srv_reconnect_btn)
@@ -461,6 +628,7 @@ func _build_servers_tab() -> Control:
 	_srv_connect_btn = Button.new()
 	_srv_connect_btn.text = "CONNECT"
 	_srv_connect_btn.custom_minimum_size = Vector2(114, 38)
+	_srv_connect_btn.focus_mode = Control.FOCUS_NONE
 	_style_primary_btn(_srv_connect_btn)
 	_srv_connect_btn.pressed.connect(func():
 		if _server_online:
@@ -473,7 +641,7 @@ func _build_servers_tab() -> Control:
 	v.add_child(_make_hairline())
 
 	var stats := HBoxContainer.new()
-	stats.add_theme_constant_override("separation", 48)
+	stats.add_theme_constant_override("separation", 56)
 	v.add_child(stats)
 	_srv_players_label = _add_stat_pair(stats, "PLAYERS", "—")
 	_srv_ping_label = _add_stat_pair(stats, "PING", "—")
@@ -491,12 +659,12 @@ func _build_settings_tab() -> Control:
 	var root := VBoxContainer.new()
 	root.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	root.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	root.add_theme_constant_override("separation", 14)
+	root.add_theme_constant_override("separation", 16)
 
-	root.add_child(_make_heading("SETTINGS", "Persists locally to user://client_settings.cfg."))
+	root.add_child(_make_heading("SETTINGS", "Saved locally to this device."))
 
 	var cat_row := HBoxContainer.new()
-	cat_row.add_theme_constant_override("separation", 6)
+	cat_row.add_theme_constant_override("separation", 20)
 	root.add_child(cat_row)
 
 	for entry in [
@@ -506,12 +674,22 @@ func _build_settings_tab() -> Control:
 		[SettingsCategory.GAMEPLAY, "GAMEPLAY"],
 	]:
 		var cid: SettingsCategory = entry[0]
+		var wrap := VBoxContainer.new()
+		wrap.add_theme_constant_override("separation", 4)
 		var btn := Button.new()
 		btn.text = entry[1]
-		btn.custom_minimum_size = Vector2(104, 34)
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.add_theme_font_size_override("font_size", 12)
 		btn.pressed.connect(func(): _switch_settings_category(cid))
+		wrap.add_child(btn)
+		var underline := ColorRect.new()
+		underline.custom_minimum_size = Vector2(0, 2)
+		underline.color = COL_RED_BRIGHT
+		underline.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		wrap.add_child(underline)
 		_settings_cat_buttons[cid] = btn
-		cat_row.add_child(btn)
+		_settings_cat_lines[cid] = underline
+		cat_row.add_child(wrap)
 
 	root.add_child(_make_hairline())
 
@@ -522,12 +700,12 @@ func _build_settings_tab() -> Control:
 
 	var stack := MarginContainer.new()
 	stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	stack.custom_minimum_size = Vector2(0, 0)
+	stack.add_theme_constant_override("margin_right", 16)
 	scroll.add_child(stack)
 
 	# Audio
 	var audio_col := VBoxContainer.new()
-	audio_col.add_theme_constant_override("separation", 12)
+	audio_col.add_theme_constant_override("separation", 14)
 	for bus_name in AUDIO_BUSES:
 		var bname: String = bus_name
 		var cur: float = float(AppConfig.bus_gains.get(bname, 0.8))
@@ -545,7 +723,7 @@ func _build_settings_tab() -> Control:
 
 	# Display
 	var disp_col := VBoxContainer.new()
-	disp_col.add_theme_constant_override("separation", 14)
+	disp_col.add_theme_constant_override("separation", 16)
 	var fov_pair := _add_slider_row(disp_col, "Field of View", 60.0, 110.0, 1.0, AppConfig.default_fov, func(val):
 		AppConfig.default_fov = val
 		_fov_val_label.text = "%d°" % int(round(val))
@@ -555,8 +733,11 @@ func _build_settings_tab() -> Control:
 	_fov_val_label.text = "%d°" % int(round(AppConfig.default_fov))
 
 	_crt_toggle = CheckButton.new()
-	_crt_toggle.text = "Film Grain & Red CRT Overlay"
+	_crt_toggle.text = "Horror Atmosphere & CRT Effects"
 	_crt_toggle.button_pressed = AppConfig.enable_crt_overlay
+	_crt_toggle.focus_mode = Control.FOCUS_NONE
+	_crt_toggle.add_theme_font_size_override("font_size", 13)
+	_crt_toggle.modulate = COL_TEXT
 	_crt_toggle.toggled.connect(func(enabled):
 		AppConfig.enable_crt_overlay = enabled
 		if _crt_overlay != null:
@@ -592,14 +773,15 @@ func _build_settings_tab() -> Control:
 	_url_input.text = AppConfig.server_http_url
 	_url_input.placeholder_text = "http://127.0.0.1:8090"
 	_url_input.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_url_input.custom_minimum_size = Vector2(0, 38)
+	_url_input.custom_minimum_size = Vector2(0, 40)
 	_style_input(_url_input)
 	_url_input.text_submitted.connect(func(_t): _apply_endpoint_and_refresh(_url_input.text))
 	url_row.add_child(_url_input)
 
 	var apply_btn := Button.new()
 	apply_btn.text = "APPLY"
-	apply_btn.custom_minimum_size = Vector2(94, 38)
+	apply_btn.custom_minimum_size = Vector2(96, 40)
+	apply_btn.focus_mode = Control.FOCUS_NONE
 	_style_secondary_btn(apply_btn)
 	apply_btn.pressed.connect(func(): _apply_endpoint_and_refresh(_url_input.text))
 	url_row.add_child(apply_btn)
@@ -630,7 +812,8 @@ func _build_settings_tab() -> Control:
 	actions.add_theme_constant_override("separation", 10)
 	var save_btn := Button.new()
 	save_btn.text = "SAVE"
-	save_btn.custom_minimum_size = Vector2(124, 38)
+	save_btn.custom_minimum_size = Vector2(126, 40)
+	save_btn.focus_mode = Control.FOCUS_NONE
 	_style_primary_btn(save_btn)
 	save_btn.pressed.connect(func():
 		AppConfig.server_http_url = _clean_url(_url_input.text)
@@ -643,7 +826,8 @@ func _build_settings_tab() -> Control:
 
 	var reset_btn := Button.new()
 	reset_btn.text = "RESET DEFAULTS"
-	reset_btn.custom_minimum_size = Vector2(146, 38)
+	reset_btn.custom_minimum_size = Vector2(148, 40)
+	reset_btn.focus_mode = Control.FOCUS_NONE
 	_style_secondary_btn(reset_btn)
 	reset_btn.pressed.connect(_reset_default_settings)
 	actions.add_child(reset_btn)
@@ -663,7 +847,7 @@ func _build_controls_tab() -> Control:
 	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	col.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", 12)
-	col.add_child(_make_heading("CONTROLS", "Default bindings registered at startup."))
+	col.add_child(_make_heading("CONTROLS", "Default key bindings."))
 	col.add_child(_make_hairline())
 	_populate_bindings(col)
 	return col
@@ -675,7 +859,7 @@ func _populate_bindings(parent: VBoxContainer) -> void:
 		["Jump", "Space"],
 		["Fire / Melee", "Left Mouse"],
 		["Weapons", "1 M9  ·  2 MK18  ·  3 M24  ·  4 M320  ·  5 K-Bar"],
-		["Radio Chat", "T"],
+		["Radio Chat", "Enter"],
 		["Command Prompt", "/"],
 		["Autocomplete", "Tab"],
 		["Chat History", "Up / Down"],
@@ -703,19 +887,33 @@ func _populate_bindings(parent: VBoxContainer) -> void:
 		parent.add_child(row)
 		parent.add_child(_make_hairline())
 
-func _switch_tab(tab: MenuTab) -> void:
+func _switch_tab(tab: MenuTab, instant: bool = false) -> void:
 	_active_tab = tab
 	for key in _tab_panels.keys():
-		_tab_panels[key].visible = (key == tab)
+		var p: Control = _tab_panels[key]
+		p.visible = (key == tab)
+		if key == tab and not instant:
+			p.modulate.a = 0.0
+			if _tab_tween != null and _tab_tween.is_valid():
+				_tab_tween.kill()
+			_tab_tween = create_tween()
+			_tab_tween.tween_property(p, "modulate:a", 1.0, 0.20).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		elif key == tab:
+			p.modulate.a = 1.0
 	for key in _tab_buttons.keys():
 		var btn: Button = _tab_buttons[key]
+		var bar: ColorRect = _tab_indicators[key]
 		if key == tab:
-			btn.add_theme_stylebox_override("normal", _make_style(COL_RED, COL_RED_BRIGHT, 2, 16, 8))
-			btn.add_theme_stylebox_override("hover", _make_style(COL_RED_BRIGHT, COL_RED_BRIGHT, 2, 16, 8))
-			btn.modulate = Color(1, 1, 1, 1)
+			bar.visible = true
+			btn.add_theme_stylebox_override("normal", _make_style(Color(0.76, 0.10, 0.13, 0.16), Color(0, 0, 0, 0), 0, 14, 8))
+			btn.add_theme_stylebox_override("hover", _make_style(Color(0.86, 0.12, 0.15, 0.22), Color(0, 0, 0, 0), 0, 14, 8))
+			btn.add_theme_stylebox_override("pressed", _make_style(Color(0.86, 0.12, 0.15, 0.28), Color(0, 0, 0, 0), 0, 14, 8))
+			btn.modulate = COL_TEXT
 		else:
-			btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 2, 16, 8))
-			btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE_HI, COL_BORDER_DIM, 2, 16, 8))
+			bar.visible = false
+			btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 14, 8))
+			btn.add_theme_stylebox_override("hover", _make_style(Color(0.14, 0.05, 0.06, 0.40), Color(0, 0, 0, 0), 0, 14, 8))
+			btn.add_theme_stylebox_override("pressed", _make_style(Color(0.18, 0.06, 0.07, 0.55), Color(0, 0, 0, 0), 0, 14, 8))
 			btn.modulate = COL_MUTED
 
 func _switch_settings_category(cat: SettingsCategory) -> void:
@@ -723,26 +921,28 @@ func _switch_settings_category(cat: SettingsCategory) -> void:
 		_settings_cat_panels[key].visible = (key == cat)
 	for key in _settings_cat_buttons.keys():
 		var btn: Button = _settings_cat_buttons[key]
+		var line: ColorRect = _settings_cat_lines[key]
+		btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 2, 6))
+		btn.add_theme_stylebox_override("hover", _make_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 2, 6))
+		btn.add_theme_stylebox_override("pressed", _make_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 2, 6))
 		if key == cat:
-			btn.add_theme_stylebox_override("normal", _make_style(COL_SURFACE_HI, COL_RED, 2, 10, 6))
-			btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE_HI, COL_RED_BRIGHT, 2, 10, 6))
 			btn.modulate = COL_TEXT
+			line.visible = true
 		else:
-			btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), COL_BORDER_DIM, 2, 10, 6))
-			btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE, COL_BORDER, 2, 10, 6))
-			btn.modulate = COL_MUTED
+			btn.modulate = COL_DIM
+			line.visible = false
 
 func _add_stat_pair(parent: HBoxContainer, caption: String, initial_val: String) -> Label:
 	var box := VBoxContainer.new()
-	box.add_theme_constant_override("separation", 3)
+	box.add_theme_constant_override("separation", 4)
 	var cap := Label.new()
 	cap.text = caption
-	cap.add_theme_font_size_override("font_size", 11)
+	cap.add_theme_font_size_override("font_size", 10)
 	cap.modulate = COL_DIM
 	box.add_child(cap)
 	var val := Label.new()
 	val.text = initial_val
-	val.add_theme_font_size_override("font_size", 18)
+	val.add_theme_font_size_override("font_size", 24)
 	val.modulate = COL_TEXT
 	box.add_child(val)
 	parent.add_child(box)
@@ -750,11 +950,11 @@ func _add_stat_pair(parent: HBoxContainer, caption: String, initial_val: String)
 
 func _add_slider_row(parent: VBoxContainer, label_txt: String, min_v: float, max_v: float, step_v: float, initial_v: float, on_change: Callable) -> Array:
 	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 14)
-	row.custom_minimum_size = Vector2(0, 30)
+	row.add_theme_constant_override("separation", 16)
+	row.custom_minimum_size = Vector2(0, 32)
 	var lbl := Label.new()
 	lbl.text = label_txt
-	lbl.custom_minimum_size = Vector2(180, 0)
+	lbl.custom_minimum_size = Vector2(185, 0)
 	lbl.add_theme_font_size_override("font_size", 13)
 	lbl.modulate = COL_TEXT
 	row.add_child(lbl)
@@ -764,8 +964,10 @@ func _add_slider_row(parent: VBoxContainer, label_txt: String, min_v: float, max
 	sl.max_value = max_v
 	sl.step = step_v
 	sl.value = initial_v
+	sl.focus_mode = Control.FOCUS_NONE
 	sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_style_slider(sl)
 	sl.value_changed.connect(on_change)
 	row.add_child(sl)
 
@@ -777,6 +979,22 @@ func _add_slider_row(parent: VBoxContainer, label_txt: String, min_v: float, max
 	row.add_child(val_lbl)
 	parent.add_child(row)
 	return [sl, val_lbl]
+
+func _style_slider(sl: HSlider) -> void:
+	var track := StyleBoxFlat.new()
+	track.bg_color = Color(0.14, 0.08, 0.09, 0.85)
+	track.set_corner_radius_all(2)
+	track.content_margin_top = 3
+	track.content_margin_bottom = 3
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = COL_RED
+	fill.set_corner_radius_all(2)
+	var fill_hi := StyleBoxFlat.new()
+	fill_hi.bg_color = COL_RED_BRIGHT
+	fill_hi.set_corner_radius_all(2)
+	sl.add_theme_stylebox_override("slider", track)
+	sl.add_theme_stylebox_override("grabber_area", fill)
+	sl.add_theme_stylebox_override("grabber_area_highlight", fill_hi)
 
 func _format_bus_label(bus_name: String) -> String:
 	match bus_name:
@@ -817,12 +1035,12 @@ func _make_heading(title_txt: String, sub_txt: String) -> VBoxContainer:
 	box.add_theme_constant_override("separation", 4)
 	var h := Label.new()
 	h.text = title_txt
-	h.add_theme_font_size_override("font_size", 24)
+	h.add_theme_font_size_override("font_size", 26)
 	h.modulate = COL_TEXT
 	box.add_child(h)
 	var sub := Label.new()
 	sub.text = sub_txt
-	sub.add_theme_font_size_override("font_size", 13)
+	sub.add_theme_font_size_override("font_size", 12)
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub.modulate = COL_MUTED
 	box.add_child(sub)
@@ -831,7 +1049,7 @@ func _make_heading(title_txt: String, sub_txt: String) -> VBoxContainer:
 func _make_caption(txt: String) -> Label:
 	var l := Label.new()
 	l.text = txt
-	l.add_theme_font_size_override("font_size", 11)
+	l.add_theme_font_size_override("font_size", 10)
 	l.modulate = COL_MUTED
 	return l
 
@@ -840,6 +1058,7 @@ func _make_hairline() -> ColorRect:
 	r.color = COL_BORDER_DIM
 	r.custom_minimum_size = Vector2(0, 1)
 	r.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	return r
 
 func _make_style(bg: Color, border: Color, radius: int, pad_x: int, pad_y: int = -1) -> StyleBoxFlat:
@@ -857,25 +1076,38 @@ func _make_style(bg: Color, border: Color, radius: int, pad_x: int, pad_y: int =
 
 func _make_panel(bg: Color, border: Color, pad: int) -> PanelContainer:
 	var p := PanelContainer.new()
-	p.add_theme_stylebox_override("panel", _make_style(bg, border, 2, pad, mini(pad, 20)))
+	p.add_theme_stylebox_override("panel", _make_style(bg, border, 2, pad, mini(pad, 22)))
 	return p
 
 func _style_input(le: LineEdit) -> void:
-	le.add_theme_stylebox_override("normal", _make_style(Color(0.024, 0.018, 0.020, 0.98), COL_BORDER, 2, 12, 8))
-	le.add_theme_stylebox_override("focus", _make_style(Color(0.042, 0.024, 0.028, 1.0), COL_RED_BRIGHT, 2, 12, 8))
+	var norm := _make_style(Color(0.020, 0.012, 0.015, 0.92), COL_BORDER_DIM, 2, 12, 8)
+	norm.border_width_bottom = 2
+	var foc := _make_style(Color(0.036, 0.018, 0.022, 0.98), COL_RED_BRIGHT, 2, 12, 8)
+	foc.border_width_bottom = 2
+	le.add_theme_stylebox_override("normal", norm)
+	le.add_theme_stylebox_override("focus", foc)
 	le.add_theme_color_override("font_color", COL_TEXT)
 	le.add_theme_color_override("font_placeholder_color", COL_DIM)
+	le.add_theme_color_override("caret_color", COL_RED_BRIGHT)
 
 func _style_primary_btn(btn: Button) -> void:
 	btn.add_theme_stylebox_override("normal", _make_style(COL_RED, COL_RED_BRIGHT, 2, 14, 8))
-	btn.add_theme_stylebox_override("hover", _make_style(COL_RED_BRIGHT, COL_RED_BRIGHT, 2, 14, 8))
-	btn.add_theme_stylebox_override("disabled", _make_style(Color(0.16, 0.06, 0.06, 0.8), COL_BORDER_DIM, 2, 14, 8))
+	btn.add_theme_stylebox_override("hover", _make_style(COL_RED_BRIGHT, Color(1.0, 0.42, 0.42, 1.0), 2, 14, 8))
+	btn.add_theme_stylebox_override("pressed", _make_style(Color(0.58, 0.07, 0.09, 1.0), COL_RED, 2, 14, 8))
+	btn.add_theme_stylebox_override("disabled", _make_style(Color(0.16, 0.055, 0.06, 0.8), COL_BORDER_DIM, 2, 14, 8))
 	btn.modulate = Color(1, 1, 1, 1)
 
 func _style_secondary_btn(btn: Button) -> void:
-	btn.add_theme_stylebox_override("normal", _make_style(COL_SURFACE, COL_BORDER, 2, 12, 8))
+	btn.add_theme_stylebox_override("normal", _make_style(COL_SURFACE_SOLID, COL_BORDER_DIM, 2, 12, 8))
 	btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE_HI, COL_RED, 2, 12, 8))
+	btn.add_theme_stylebox_override("pressed", _make_style(Color(0.15, 0.045, 0.05, 0.96), COL_RED_BRIGHT, 2, 12, 8))
 	btn.modulate = COL_TEXT
+
+func _style_ghost_btn(btn: Button, text_col: Color) -> void:
+	btn.add_theme_stylebox_override("normal", _make_style(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 2, 12, 8))
+	btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE_HI, COL_BORDER_DIM, 2, 12, 8))
+	btn.add_theme_stylebox_override("pressed", _make_style(Color(0.18, 0.05, 0.06, 0.72), COL_BORDER, 2, 12, 8))
+	btn.modulate = text_col
 
 func _toggle_mode() -> void:
 	_mode_register = not _mode_register
@@ -976,12 +1208,12 @@ func _on_deploy_pressed() -> void:
 			return
 	if p.length() < MIN_PASSWORD_LEN:
 		_status_label.modulate = COL_RED_TEXT
-		_status_label.text = "Passphrase must be at least %d characters." % MIN_PASSWORD_LEN
+		_status_label.text = "Password must be at least %d characters." % MIN_PASSWORD_LEN
 		HorrorAudio.play_cue("cmd_err", "Comms", -6.0, 0.02)
 		return
 	if p.to_utf8_buffer().size() > MAX_PASSWORD_LEN:
 		_status_label.modulate = COL_RED_TEXT
-		_status_label.text = "Passphrase must be at most %d bytes." % MAX_PASSWORD_LEN
+		_status_label.text = "Password must be at most %d bytes." % MAX_PASSWORD_LEN
 		HorrorAudio.play_cue("cmd_err", "Comms", -6.0, 0.02)
 		return
 	AppConfig.remember_session = _remember_toggle.button_pressed
@@ -1018,7 +1250,7 @@ func _on_logout_pressed() -> void:
 func _on_session_checked(valid: bool, uname: String, offline: bool) -> void:
 	_session_verified = valid
 	if valid:
-		_session_user_label.text = uname if uname != "" else "Operator"
+		_session_user_label.text = uname if uname != "" else "Survivor"
 		_session_deploy_btn.disabled = false
 		_session_box.visible = true
 		_form_box.visible = false
@@ -1031,7 +1263,7 @@ func _on_session_checked(valid: bool, uname: String, offline: bool) -> void:
 			_user_input.text = uname
 		if offline and AppConfig.saved_token != "":
 			_status_label.modulate = COL_MUTED
-			_status_label.text = "Server offline — saved session kept for %s." % (uname if uname != "" else "operator")
+			_status_label.text = "Server offline — saved session kept for %s." % (uname if uname != "" else "survivor")
 		elif _status_label.text.begins_with("Restoring session"):
 			_status_label.modulate = COL_MUTED
 			_status_label.text = "Session expired — sign in again."

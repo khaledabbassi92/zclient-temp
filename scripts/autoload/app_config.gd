@@ -52,7 +52,7 @@ func _register_input_actions() -> void:
 	_ensure_key_action("move_right", [KEY_D, KEY_RIGHT])
 	_ensure_key_action("sprint", [KEY_SHIFT])
 	_ensure_key_action("jump", [KEY_SPACE])
-	_ensure_key_action("chat_open", [KEY_T])
+	_ensure_key_action("chat_open", [KEY_ENTER, KEY_KP_ENTER])
 	_ensure_key_action("command_open", [KEY_SLASH])
 	_ensure_key_action("interact_crate", [KEY_E])
 	_ensure_key_action("toggle_sector", [KEY_B])

@@ -612,7 +612,7 @@ func _build_pause_controls() -> VBoxContainer:
 		["Sprint / Jump", "Shift / Space"],
 		["Fire / Melee", "Left Mouse"],
 		["Weapons", "1 – 5"],
-		["Radio Chat", "T"],
+		["Radio Chat", "Enter"],
 		["Commands", "/"],
 		["Autocomplete", "Tab"],
 		["Claim Crate", "E"],

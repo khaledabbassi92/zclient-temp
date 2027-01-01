@@ -78,7 +78,7 @@ func _ready() -> void:
 	GameEventBus.crate_claimed.connect(_on_crate_claimed)
 	_push_entry(
 		ChannelFilter.CMD,
-		"[color=%s]COMMS ONLINE — T to talk · / for commands · Tab cycles.[/color]" % HEX_SYSTEM,
+		"[color=%s]COMMS ONLINE — Enter to talk · / for commands · Tab cycles.[/color]" % HEX_SYSTEM,
 		false
 	)
 
@@ -174,7 +174,7 @@ func _build_ui() -> void:
 	col.add_child(_suggest_label)
 
 	_hint_label = Label.new()
-	_hint_label.text = "[T] Transmit   [/] Command"
+	_hint_label.text = "[Enter] Transmit   [/] Command"
 	_hint_label.add_theme_font_size_override("font_size", 10)
 	_hint_label.modulate = Color(0.62, 0.48, 0.48, 0.85)
 	_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
