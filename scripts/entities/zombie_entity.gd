@@ -1,8 +1,8 @@
 extends Node3D
-## Pooled infected entity using articulated procedural rigs (or drop-in .glb models
-## from res://assets/models/zombies/<archetype>.glb) driven by ZServer-Engine snapshots.
-## Hitbox Area3Ds explicitly disable input_ray_pickable and monitoring so
-## nearby zombies can never intercept mouse events or cause picking stalls.
+## Pooled infected entity driven directly by ZServer-Engine snapshot state.
+## Uses smooth visual interpolation in _process() and delegates all clip
+## playback/crossfading to AnimationBridge with server ai_state as the
+## single source of truth.
 
 var entity_id: int = -1
 var archetype_id: String = ""
@@ -11,8 +11,12 @@ static var _shared_rally_mat: StandardMaterial3D = null
 static var _shared_rally_mesh: TorusMesh = null
 static var _shape_cache: Dictionary = {}
 
-const RUN_ENTER_SPEED: float = 2.0
-const RUN_EXIT_SPEED: float = 1.6
+const TELEPORT_SNAP_DIST: float = 2.5
+const POS_SMOOTH_RATE: float = 16.0
+const YAW_SMOOTH_RATE: float = 14.0
+const WALK_REF_SPEED: float = 1.8
+const RUN_REF_SPEED: float = 3.4
+const RUN_SPEED_THRESHOLD: float = 2.6
 
 var _visual_mount: Node3D
 var _rig_node: Node3D = null
@@ -22,20 +26,30 @@ var _body_mat: StandardMaterial3D = null
 var _hitbox_body: Area3D
 var _hitbox_head: Area3D
 var _anim_bridge: AnimationBridge
+
 var _initialized: bool = false
+var _target_pos: Vector3 = Vector3.ZERO
+var _target_yaw: float = 0.0
+var _last_pos: Vector3 = Vector3.ZERO
+var _last_snap_ms: int = 0
 var _last_hp_int: int = -1
 var _last_max_hp_int: int = -1
-var _last_pos: Vector3 = Vector3.ZERO
 var _last_attack_ms: int = -1
 var _last_attack_seq: int = -1
 var _last_ai_state: String = ""
-var _last_snap_ms: int = 0
-var _smooth_speed: float = 0.0
 var _rallied: bool = false
-var _is_running: bool = false
 
 func _ready() -> void:
 	_build_nodes()
+
+func _process(delta: float) -> void:
+	if not _initialized:
+		return
+	var pos_t: float = 1.0 - exp(-POS_SMOOTH_RATE * delta)
+	global_position = global_position.lerp(_target_pos, pos_t)
+	if _visual_mount != null:
+		var yaw_t: float = 1.0 - exp(-YAW_SMOOTH_RATE * delta)
+		_visual_mount.rotation.y = lerp_angle(_visual_mount.rotation.y, _target_yaw, yaw_t)
 
 func _build_nodes() -> void:
 	_visual_mount = Node3D.new()
@@ -161,7 +175,7 @@ static func _get_or_create_shapes(aid: String, h: float, r: float) -> Dictionary
 	_shape_cache[aid] = entry
 	return entry
 
-func apply_snapshot(z: Dictionary, blend_factor: float) -> void:
+func apply_snapshot(z: Dictionary, _blend_factor: float) -> void:
 	entity_id = int(z.get("entity_id", -1))
 	_hitbox_body.set_meta("entity_id", entity_id)
 	_hitbox_head.set_meta("entity_id", entity_id)
@@ -170,12 +184,15 @@ func apply_snapshot(z: Dictionary, blend_factor: float) -> void:
 	if aid != archetype_id:
 		_configure_archetype(aid)
 
-	var has_facing_dir: bool = z.get("facing_dir") is Dictionary
+	# 1. Update smooth interpolation targets from server position & facing.
+	var first_snap: bool = not _initialized
 	var now_ms: int = Time.get_ticks_msec()
+	var measured_speed: float = 0.0
 	var pos_dict: Variant = z.get("position", {})
 	if pos_dict is Dictionary:
 		var target := Vector3(float(pos_dict.get("x", 0.0)), float(pos_dict.get("y", 0.0)), float(pos_dict.get("z", 0.0)))
-		if not _initialized:
+		if first_snap:
+			_target_pos = target
 			global_position = target
 			_last_pos = target
 			_last_snap_ms = now_ms
@@ -184,103 +201,92 @@ func apply_snapshot(z: Dictionary, blend_factor: float) -> void:
 			var dt: float = maxf(0.016, float(now_ms - _last_snap_ms) / 1000.0)
 			var delta_pos: Vector3 = target - _last_pos
 			var horiz := Vector3(delta_pos.x, 0.0, delta_pos.z)
-			var inst_speed: float = horiz.length() / dt
-			_smooth_speed = lerpf(_smooth_speed, inst_speed, 0.35)
-			if not has_facing_dir and horiz.length_squared() > 0.0004 and _visual_mount != null:
-				var target_yaw: float = atan2(-horiz.x, -horiz.z)
-				_visual_mount.rotation.y = lerp_angle(_visual_mount.rotation.y, target_yaw, 0.32)
+			measured_speed = horiz.length() / dt
 			_last_pos = target
 			_last_snap_ms = now_ms
-			if blend_factor <= 0.001:
+			_target_pos = target
+			if global_position.distance_to(target) > TELEPORT_SNAP_DIST:
 				global_position = target
-			else:
-				global_position = global_position.lerp(target, clampf(blend_factor, 0.0, 1.0))
+			if not (z.get("facing_dir") is Dictionary) and horiz.length_squared() > 0.0004:
+				_target_yaw = atan2(-horiz.x, -horiz.z)
 
-	if has_facing_dir and _visual_mount != null:
+	if z.get("facing_dir") is Dictionary:
 		var fd: Dictionary = z["facing_dir"]
 		var fx: float = float(fd.get("x", 0.0))
 		var fz: float = float(fd.get("z", 0.0))
 		if (fx * fx + fz * fz) > 0.0004:
-			var face_yaw: float = atan2(-fx, -fz)
-			_visual_mount.rotation.y = lerp_angle(_visual_mount.rotation.y, face_yaw, 0.35)
+			_target_yaw = atan2(-fx, -fz)
+			if first_snap and _visual_mount != null:
+				_visual_mount.rotation.y = _target_yaw
 
+	# 2. Rally & HP visuals.
 	var rallied: bool = bool(z.get("rallied", false))
 	_rallied = rallied
-
-	var has_ai_state: bool = z.has("ai_state")
-	var ai_state: String = String(z.get("ai_state", "")).to_lower()
-	var is_moving: bool = bool(z.get("is_moving", _smooth_speed > 0.25))
-
-	# Trigger attack clip from monotonic attack_seq (b322506) or fallback last_attack_ms
-	var atk_dur_override: float = -1.0
-	if z.has("attack_started_ms") and z.has("attack_anim_until_ms"):
-		var started_ms: int = int(z.get("attack_started_ms", 0))
-		var until_ms: int = int(z.get("attack_anim_until_ms", 0))
-		if until_ms > started_ms:
-			atk_dur_override = clampf(float(until_ms - started_ms) / 1000.0, 0.25, 1.2)
-
-	if z.has("attack_seq"):
-		var atk_seq: int = int(z.get("attack_seq", 0))
-		if _last_attack_seq >= 0 and atk_seq != _last_attack_seq:
-			_anim_bridge.trigger_attack(atk_dur_override)
-		elif _last_attack_seq < 0 and ai_state == "attack":
-			_anim_bridge.trigger_attack(atk_dur_override)
-		_last_attack_seq = atk_seq
-	else:
-		var atk_ms: int = int(z.get("last_attack_ms", 0))
-		if _last_attack_ms >= 0 and atk_ms > _last_attack_ms:
-			_anim_bridge.trigger_attack(atk_dur_override)
-		_last_attack_ms = atk_ms
-
-	if has_ai_state:
-		match ai_state:
-			"attack":
-				_is_running = false
-				_smooth_speed = 0.0
-				_anim_bridge.set_locomotion(0.0, true, false)
-			"hit":
-				_is_running = false
-				_smooth_speed = 0.0
-				_anim_bridge.set_locomotion(0.0, true, false)
-				if _last_ai_state != "hit":
-					_anim_bridge.trigger_hit(false)
-			"move":
-				if _last_ai_state == "attack" or _last_ai_state == "hit":
-					_anim_bridge.cancel_one_shot()
-				if _is_running:
-					if _smooth_speed < RUN_EXIT_SPEED and not rallied:
-						_is_running = false
-				elif _smooth_speed >= RUN_ENTER_SPEED or rallied:
-					_is_running = true
-				_anim_bridge.set_locomotion(maxf(_smooth_speed, 0.5), true, _is_running)
-			_:
-				if is_moving and _smooth_speed > 0.25:
-					_anim_bridge.set_locomotion(_smooth_speed, true, _is_running)
-				else:
-					_is_running = false
-					_smooth_speed = 0.0
-					_anim_bridge.set_locomotion(0.0, true, false)
-		_last_ai_state = ai_state
-	else:
-		if _is_running:
-			if _smooth_speed < RUN_EXIT_SPEED and not (rallied and _smooth_speed > 0.35):
-				_is_running = false
-		elif _smooth_speed >= RUN_ENTER_SPEED or (rallied and _smooth_speed > 0.35):
-			_is_running = true
-		_anim_bridge.set_locomotion(_smooth_speed, true, _is_running)
+	_rally_ring.visible = rallied
+	_anim_bridge.set_rallied(rallied)
 
 	var hp: float = float(z.get("hp", 0.0))
 	var max_hp: float = maxf(1.0, float(z.get("max_hp", 1.0)))
 	var hp_i: int = int(ceil(hp))
 	var max_i: int = int(round(max_hp))
-
-	_rally_ring.visible = rallied
-	_anim_bridge.set_rallied(rallied)
 	if hp_i != _last_hp_int or max_i != _last_max_hp_int:
 		_last_hp_int = hp_i
 		_last_max_hp_int = max_i
 		_hp_label.text = "%d/%d" % [hp_i, max_i]
 		_hp_label.modulate = Color(0.95, 0.24, 0.24) if hp < max_hp * 0.4 else Color(0.86, 0.84, 0.82)
+
+	# 3. Single source of truth: drive AnimationBridge from server ai_state & attack_seq.
+	var atk_dur: float = 0.62
+	if z.has("attack_started_ms") and z.has("attack_anim_until_ms"):
+		var started_ms: int = int(z.get("attack_started_ms", 0))
+		var until_ms: int = int(z.get("attack_anim_until_ms", 0))
+		if until_ms > started_ms:
+			atk_dur = clampf(float(until_ms - started_ms) / 1000.0, 0.35, 1.0)
+
+	var has_ai_state: bool = z.has("ai_state")
+	var ai_state: String = String(z.get("ai_state", "")).to_lower()
+	var move_speed: float = float(z.get("move_speed", measured_speed))
+	var triggered_attack: bool = false
+
+	if z.has("attack_seq"):
+		var atk_seq: int = int(z.get("attack_seq", 0))
+		if _last_attack_seq >= 0 and atk_seq != _last_attack_seq:
+			_anim_bridge.trigger_attack(atk_dur)
+			triggered_attack = true
+		elif _last_attack_seq < 0 and ai_state == "attack":
+			_anim_bridge.trigger_attack(atk_dur)
+			triggered_attack = true
+		_last_attack_seq = atk_seq
+	else:
+		var atk_ms: int = int(z.get("last_attack_ms", 0))
+		if _last_attack_ms >= 0 and atk_ms > _last_attack_ms:
+			_anim_bridge.trigger_attack(atk_dur)
+			triggered_attack = true
+		_last_attack_ms = atk_ms
+
+	if has_ai_state:
+		match ai_state:
+			"attack":
+				_anim_bridge.set_locomotion(0.0, true, false, 1.0)
+			"hit":
+				_anim_bridge.set_locomotion(0.0, true, false, 1.0)
+				if _last_ai_state != "hit":
+					_anim_bridge.trigger_hit(false, true)
+			"move":
+				if not triggered_attack and (_last_ai_state == "attack" or _last_ai_state == "hit"):
+					_anim_bridge.cancel_action()
+				var should_run: bool = (move_speed >= RUN_SPEED_THRESHOLD) or rallied
+				var rate: float = (move_speed / RUN_REF_SPEED) if should_run else (move_speed / WALK_REF_SPEED)
+				_anim_bridge.set_locomotion(maxf(move_speed, 0.5), true, should_run, rate)
+			_:
+				_anim_bridge.set_locomotion(0.0, true, false, 1.0)
+		_last_ai_state = ai_state
+	else:
+		# Legacy server fallback when ai_state is absent.
+		var moving: bool = measured_speed > 0.25
+		var should_run: bool = moving and ((measured_speed >= RUN_SPEED_THRESHOLD) or rallied)
+		var rate: float = ((measured_speed / RUN_REF_SPEED) if should_run else (measured_speed / WALK_REF_SPEED)) if moving else 1.0
+		_anim_bridge.set_locomotion(measured_speed, true, should_run, rate)
 
 func set_render_lod(dist: float, behind_camera: bool) -> void:
 	if _hp_label != null:
@@ -293,15 +299,16 @@ func set_render_lod(dist: float, behind_camera: bool) -> void:
 func reset_for_pool() -> void:
 	entity_id = -1
 	_initialized = false
+	_target_pos = Vector3.ZERO
+	_target_yaw = 0.0
+	_last_pos = Vector3.ZERO
+	_last_snap_ms = 0
 	_last_hp_int = -1
 	_last_max_hp_int = -1
 	_last_attack_ms = -1
 	_last_attack_seq = -1
 	_last_ai_state = ""
-	_last_snap_ms = 0
-	_smooth_speed = 0.0
 	_rallied = false
-	_is_running = false
 	if _hitbox_body != null:
 		_hitbox_body.monitorable = false
 		_hitbox_body.set_meta("entity_id", -1)
@@ -332,4 +339,4 @@ func trigger_hit_feedback(headshot: bool, killed: bool) -> void:
 	if killed:
 		_anim_bridge.trigger_death()
 	else:
-		_anim_bridge.trigger_hit(headshot)
+		_anim_bridge.trigger_hit(headshot, false)
