@@ -245,6 +245,8 @@ func apply_snapshot(z: Dictionary, blend_factor: float) -> void:
 				if _last_ai_state != "hit":
 					_anim_bridge.trigger_hit(false)
 			"move":
+				if _last_ai_state == "attack" or _last_ai_state == "hit":
+					_anim_bridge.cancel_one_shot()
 				if _is_running:
 					if _smooth_speed < RUN_EXIT_SPEED and not rallied:
 						_is_running = false

@@ -40,7 +40,14 @@ func setup(visual_root: Node3D, accent_material: StandardMaterial3D = null, anim
 		_anim_player.callback_mode_process = AnimationMixer.ANIMATION_CALLBACK_MODE_PROCESS_MANUAL
 		for raw in _anim_player.get_animation_list():
 			var name_s: String = String(raw)
-			_clip_cache[name_s.to_lower()] = name_s
+			var low: String = name_s.to_lower()
+			_clip_cache[low] = name_s
+			var anim_res: Animation = _anim_player.get_animation(name_s)
+			if anim_res != null:
+				if low in ["idle", "walk", "run"]:
+					anim_res.loop_mode = Animation.LOOP_LINEAR
+				elif low in ["attack", "hit", "death", "fire"]:
+					anim_res.loop_mode = Animation.LOOP_NONE
 		_play_clip("idle")
 		_current_loco = "idle"
 		_anim_player.advance(0.0)
@@ -88,6 +95,8 @@ func set_locomotion(speed: float, grounded: bool, sprinting: bool) -> void:
 		_current_loco = next_clip
 		if _one_shot_timer <= 0.0:
 			_play_clip(next_clip)
+	elif _one_shot_timer <= 0.0 and _anim_player != null and not _anim_player.is_playing():
+		_play_clip(next_clip)
 
 func trigger_fire(weapon_id: String) -> void:
 	if not _dead:
@@ -100,7 +109,7 @@ func trigger_hit(headshot: bool) -> void:
 		_accent_material.albedo_color = Color(1.0, 0.92, 0.72) if headshot else Color(1.0, 0.45, 0.45)
 		_accent_material.emission_energy_multiplier = 1.8
 	if _anim_player != null and not _dead and _has_clip("hit"):
-		_play_one_shot("hit", 0.22)
+		_play_one_shot("hit", 0.24, 0.24)
 	elif _visual_root != null and not _dead:
 		var tw := create_tween()
 		tw.tween_property(_visual_root, "scale", Vector3(1.08, 0.94, 1.08), 0.05)
@@ -136,6 +145,12 @@ func set_alive(alive: bool) -> void:
 			_anim_player.advance(0.0)
 	elif not alive and not _dead:
 		trigger_death()
+
+func cancel_one_shot() -> void:
+	if _one_shot_timer > 0.0:
+		_one_shot_timer = 0.0
+		if not _dead and _current_loco != "":
+			_play_clip(_current_loco)
 
 func pause_for_pool() -> void:
 	_dead = false
