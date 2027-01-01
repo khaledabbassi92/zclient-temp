@@ -3,12 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://cu4x2562l4y1q"
-valid=false
+uid="uid://dq3efmmfmcw33"
+path="res://.godot/imported/apex_strain.glb-ed2dedb13464d06d3305780721b5f59f.scn"
 
 [deps]
 
-source_file="res://assets/models/zombies/drone.glb"
+source_file="res://assets/models/zombies/apex_strain.glb"
+dest_files=["res://.godot/imported/apex_strain.glb-ed2dedb13464d06d3305780721b5f59f.scn"]
 
 [params]
 
