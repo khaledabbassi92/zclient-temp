@@ -107,9 +107,9 @@ func trigger_hit(headshot: bool) -> void:
 		tw.tween_property(_visual_root, "scale", Vector3.ONE, 0.09)
 	action_triggered.emit("headshot" if headshot else "hit")
 
-func trigger_attack() -> void:
+func trigger_attack(duration_override: float = -1.0) -> void:
 	if not _dead:
-		_play_one_shot("attack", 0.42)
+		_play_one_shot("attack", 0.42, duration_override)
 	action_triggered.emit("attack")
 
 func trigger_death() -> void:
@@ -150,7 +150,7 @@ func set_rallied(active: bool) -> void:
 	if _accent_material != null and _flash_timer <= 0.0:
 		_accent_material.emission_energy_multiplier = 1.15 if active else 0.30
 
-func _play_one_shot(clip_name: String, fallback_dur: float) -> void:
+func _play_one_shot(clip_name: String, fallback_dur: float, duration_override: float = -1.0) -> void:
 	var resolved: String = _resolve_clip(clip_name)
 	if resolved == "" or _anim_player == null:
 		return
@@ -159,7 +159,10 @@ func _play_one_shot(clip_name: String, fallback_dur: float) -> void:
 	_anim_accum = 0.0
 	_anim_player.advance(0.0)
 	var anim: Animation = _anim_player.get_animation(resolved)
-	_one_shot_timer = anim.length if anim != null and anim.length > 0.05 else fallback_dur
+	if duration_override > 0.05:
+		_one_shot_timer = duration_override
+	else:
+		_one_shot_timer = anim.length if anim != null and anim.length > 0.05 else fallback_dur
 
 func _play_clip(clip_name: String) -> void:
 	var resolved: String = _resolve_clip(clip_name)
