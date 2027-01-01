@@ -149,7 +149,9 @@ static func build_weapon_viewmodel(weapon_id: String) -> Dictionary:
 
 static func build_zombie_rig(archetype_id: String) -> Dictionary:
 	var aid_l: String = archetype_id.to_lower()
-	var custom: Node3D = try_load_glb("res://assets/models/zombies/%s_rigged.glb" % aid_l)
+	var custom: Node3D = try_load_glb("res://assets/models/zombies/%s_v2.glb" % aid_l)
+	if custom == null:
+		custom = try_load_glb("res://assets/models/zombies/%s_rigged.glb" % aid_l)
 	if custom == null:
 		custom = try_load_glb("res://assets/models/zombies/%s.glb" % aid_l)
 	if custom != null:
