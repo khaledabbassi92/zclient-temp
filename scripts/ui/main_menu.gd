@@ -244,6 +244,16 @@ func _build_sidebar() -> Control:
 	flex.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rail.add_child(flex)
 
+	var lab_btn := Button.new()
+	lab_btn.text = "MODEL LAB"
+	lab_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	lab_btn.custom_minimum_size = Vector2(0, 40)
+	lab_btn.add_theme_stylebox_override("normal", _make_style(COL_SURFACE, COL_BORDER_DIM, 2, 14, 8))
+	lab_btn.add_theme_stylebox_override("hover", _make_style(COL_SURFACE_HI, COL_RED, 2, 14, 8))
+	lab_btn.modulate = COL_TEXT
+	lab_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/model_preview.tscn"))
+	rail.add_child(lab_btn)
+
 	if OS.get_name() != "Web":
 		rail.add_child(_make_hairline())
 		var quit_btn := Button.new()
